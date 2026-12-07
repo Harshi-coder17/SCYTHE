@@ -237,7 +237,10 @@ DECOY_PASSWORD = "Sandbox-Probe-NOT-A-REAL-Credential-1!"
 # as an actual payload-delivery vector. Cap per-file size and quarantine
 # anything kept, instead of leaving Playwright's temp download files to
 # accumulate indefinitely.
-MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB per file
+MAX_CUMULATIVE_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB cumulative cap inside 64MB /tmp tmpfs
+MAX_DOM_HTML_BYTES = 10 * 1024 * 1024  # 10MB cap for page.content() serialization
+MAX_INLINE_SCRIPT_CHARS = 1024 * 1024  # 1MB cap for inline script analysis
 DOWNLOAD_QUARANTINE_DIR = os.path.join(tempfile.gettempdir(), "sandbox_downloads")
 
 
@@ -699,7 +702,7 @@ DOM_SNAPSHOT_SCRIPT = """
     .map(el => (el.getAttribute('type') || 'text').toLowerCase());
 
   const scripts = qsa('script');
-  const inlineScriptText = scripts.filter(s => !s.src).map(s => s.textContent).join('\\n');
+  const inlineScriptText = scripts.filter(s => !s.src).map(s => s.textContent).join('\\n').slice(0, 1048576);
   const externalScriptSrcs = scripts.filter(s => s.src).map(s => s.src);
   const externalScriptsOffDomain = externalScriptSrcs.filter(src => {
     try { return new URL(src, origin).origin !== origin; }
@@ -917,6 +920,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
         context_kwargs = {
             "viewport": {"width": viewport[0], "height": viewport[1]},
             "accept_downloads": True,
+            "service_workers": "block",
         }
         if proxy:
             # Caller explicitly wants a specific upstream (e.g. a
@@ -1083,7 +1087,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     try:
                         dom = await page.evaluate(DOM_SNAPSHOT_SCRIPT)
                         counters = dom.pop("counters", {})
-                        inline_script_text = dom.pop("inline_script_text", "")
+                        inline_script_text = (dom.pop("inline_script_text", "") or "")[:MAX_INLINE_SCRIPT_CHARS]
                         has_meta_refresh = dom.pop("has_meta_refresh", False)
                         dom.pop("script_count", None)  # denominator only, not stored
                         mark("DOM snapshot captured")
@@ -1091,7 +1095,12 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                             # Keep the actual serialized DOM separate from the
                             # numeric dom_content telemetry object. Consumers
                             # use this for browser-vs-sandbox comparison.
-                            dom_html = await page.content()
+                            raw_dom_html = await page.content()
+                            if raw_dom_html and len(raw_dom_html.encode("utf-8", errors="replace")) > MAX_DOM_HTML_BYTES:
+                                logger.warning("[%s] Truncating captured DOM HTML above %d bytes", scan_id, MAX_DOM_HTML_BYTES)
+                                dom_html = raw_dom_html.encode("utf-8", errors="replace")[:MAX_DOM_HTML_BYTES].decode("utf-8", errors="ignore")
+                            else:
+                                dom_html = raw_dom_html
                         except Exception as e:
                             logger.debug("page.content unavailable: %s", e)
                         if main_response is None:
@@ -1249,24 +1258,17 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     })
 
                 downloads_rows = []
+                cumulative_download_bytes = 0
                 for d in downloads:
                     size = None
                     quarantined_path = None
                     try:
-                        # Defensive: Path() wrap around d.path()'s result.
-                        # Playwright's async API is typed to return
-                        # Optional[pathlib.Path] here at the version pinned
-                        # in docker/requirements.txt, so this is a no-op
-                        # today (Path(existing_path_obj) is idempotent) --
-                        # it's just cheap insurance against a future
-                        # Playwright version changing that return type to a
-                        # plain str, which would otherwise make .stat() /
-                        # .unlink() below raise AttributeError.
                         raw_path = await d.path()
                         tmp_path = Path(raw_path) if raw_path else None
                         if tmp_path:
                             size = tmp_path.stat().st_size
-                            if size <= MAX_DOWNLOAD_BYTES:
+                            if size <= MAX_DOWNLOAD_BYTES and (cumulative_download_bytes + size) <= MAX_CUMULATIVE_DOWNLOAD_BYTES:
+                                cumulative_download_bytes += size
                                 os.makedirs(DOWNLOAD_QUARANTINE_DIR, exist_ok=True)
                                 safe_name = os.path.basename(getattr(d, "suggested_filename", "") or "download")[:128]
                                 quarantined_path = os.path.join(
@@ -1275,8 +1277,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                                 )
                                 shutil.move(str(tmp_path), quarantined_path)
                             else:
-                                # Over the cap: keep the recorded size as a signal,
-                                # but don't let a malicious page fill the disk.
+                                # Over per-file or cumulative cap: record size but prevent /tmp exhaustion.
                                 tmp_path.unlink(missing_ok=True)
                                 mark(f"download over size cap discarded ({size} bytes)")
                     except Exception as e:
@@ -1617,7 +1618,12 @@ async def check_cloaking(browser, url, viewport, allow_private_targets=False, eg
         # leak: an exception on either navigation skipped the
         # corresponding close() with no cleanup path at all.
         try:
-            normal_ctx = await browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, **proxy_kwarg)
+            normal_ctx = await browser.new_context(
+                viewport={"width": viewport[0], "height": viewport[1]},
+                accept_downloads=False,
+                service_workers="block",
+                **proxy_kwarg,
+            )
             await normal_ctx.route("**/*", _ssrf_guard_route)
             normal_page = await normal_ctx.new_page()
             await normal_page.goto(url, wait_until="load", timeout=20000)
@@ -1627,9 +1633,13 @@ async def check_cloaking(browser, url, viewport, allow_private_targets=False, eg
                 await normal_ctx.close()
 
         try:
-            bot_ctx = await browser.new_context(user_agent=USER_AGENT_BOT,
-                                                 viewport={"width": viewport[0], "height": viewport[1]},
-                                                 **proxy_kwarg)
+            bot_ctx = await browser.new_context(
+                user_agent=USER_AGENT_BOT,
+                viewport={"width": viewport[0], "height": viewport[1]},
+                accept_downloads=False,
+                service_workers="block",
+                **proxy_kwarg,
+            )
             await bot_ctx.route("**/*", _ssrf_guard_route)
             bot_page = await bot_ctx.new_page()
             await bot_page.goto(url, wait_until="load", timeout=20000)
@@ -1696,7 +1706,7 @@ def _atomic_write_json(path, data):
             json.dump(data, f, indent=2, default=str)
         os.replace(tmp_path, path)
         try:
-            os.chmod(path, 0o664)  # nosec B103
+            os.chmod(path, 0o660)  # nosec B103
         except OSError:
             pass
     except Exception:
@@ -1772,7 +1782,7 @@ def main():
                 dst = os.path.join(args.output_dir, f"scan_{scan_id}{suffix}")
                 shutil.move(src, dst)
                 try:
-                    os.chmod(dst, 0o664)  # nosec B103
+                    os.chmod(dst, 0o660)  # nosec B103
                 except OSError:
                     pass
                 result["screenshots"][key] = dst
@@ -1786,7 +1796,7 @@ def main():
                 dst = os.path.join(quarantine_dst_dir, os.path.basename(qpath))
                 shutil.move(qpath, dst)
                 try:
-                    os.chmod(dst, 0o664)  # nosec B103
+                    os.chmod(dst, 0o660)  # nosec B103
                 except OSError:
                     pass
                 drow["quarantined_path"] = dst
@@ -1805,7 +1815,7 @@ def main():
                 with open(sandbox_html_path, "w", encoding="utf-8", errors="replace") as f:
                     f.write(dom_source)
                 try:
-                    os.chmod(sandbox_html_path, 0o664)  # nosec B103
+                    os.chmod(sandbox_html_path, 0o660)  # nosec B103
                 except OSError:
                     pass
                 print(f"Wrote DOM snapshot to {sandbox_html_path}")
@@ -1815,11 +1825,26 @@ def main():
         json_path = os.path.join(args.output_dir, f"scan_{scan_id}.json")
         _atomic_write_json(json_path, result)
         print(f"Wrote result to {json_path}")
-    elif args.out:
-        _atomic_write_json(args.out, result)
-        print(f"Wrote result to {args.out}")
     else:
-        print(json.dumps(result, indent=2, default=str))
+        for key in ("homepage_screenshot_path", "fullpage_screenshot_path"):
+            src = result.get("screenshots", {}).get(key)
+            if src and os.path.exists(src):
+                try:
+                    os.unlink(src)
+                except OSError:
+                    pass
+        for drow in result.get("downloads", []):
+            qpath = drow.get("quarantined_path")
+            if qpath and os.path.exists(qpath):
+                try:
+                    os.unlink(qpath)
+                except OSError:
+                    pass
+        if args.out:
+            _atomic_write_json(args.out, result)
+            print(f"Wrote result to {args.out}")
+        else:
+            print(json.dumps(result, indent=2, default=str))
 
 
 async def _run_cli_scan(args):

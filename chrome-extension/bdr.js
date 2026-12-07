@@ -129,23 +129,20 @@ document.addEventListener('keydown', (e) => {
   }, true);
 });
 
-// Overriding navigator.clipboard to silently swap copied text
-// (e.g. crypto address substitution).
-try {
-  const originalWriteText = navigator.clipboard?.writeText?.bind(navigator.clipboard);
-  if (originalWriteText) {
-    navigator.clipboard.writeText = function (...args) {
-      // Normal copy operations called via user interaction are standard web behavior.
-      // We record clipboard write telemetry rather than immediately terminating the tab.
-      queueEvent('clipboard_write', {
-        page: window.location.href
-      });
-      return originalWriteText(...args);
-    };
+// Receive MAIN-world API override telemetry relayed by bdr-main.js.
+const ALLOWED_MAIN_EVENTS = new Set([
+  'clipboard_write',
+  'fetch_overridden',
+  'xhr_overridden',
+]);
+window.addEventListener('message', (event) => {
+  if (event.source !== window || !event.data || event.data.source !== 'scythe-bdr-main') {
+    return;
   }
-} catch {
-  // clipboard API unavailable in this context; ignore
-}
+  const eventType = event.data.eventType;
+  if (!ALLOWED_MAIN_EVENTS.has(eventType)) return;
+  queueEvent(eventType, { page: window.location.href });
+});
 
 // ── (c) DevTools / right-click blocking ─────────────────────────
 document.addEventListener('contextmenu', (e) => {
@@ -162,28 +159,6 @@ document.addEventListener('contextmenu', (e) => {
     queueEvent('devtools_trap_detected', { elapsed_ms: Math.round(elapsed) });
   }
 })();
-
-// ── (d) fetch / XHR overrides by page scripts ────────────────────
-function looksOverridden(fn) {
-  if (typeof fn !== 'function') return false;
-  return !/\{\s*\[native code\]\s*\}/.test(Function.prototype.toString.call(fn));
-}
-
-function auditNetworkOverrides() {
-  try {
-    if (looksOverridden(window.fetch)) {
-      queueEvent('fetch_overridden', { page: window.location.href });
-    }
-    if (looksOverridden(XMLHttpRequest.prototype.open)) {
-      queueEvent('xhr_overridden', { page: window.location.href });
-    }
-  } catch {
-    // cross-origin restrictions or missing APIs; ignore
-  }
-}
-
-auditNetworkOverrides();
-setTimeout(auditNetworkOverrides, 3000);
 
 // ── (e) Invisible/offscreen "autofill bait" fields ───────────────
 function auditAutofillBait() {

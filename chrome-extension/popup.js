@@ -1,6 +1,6 @@
 function getGridItem(el) {
   if (!el) return null;
-  if (typeof el.closest === "function") return getGridItem(el);
+  if (typeof el.closest === "function") return el.closest(".grid-item");
   return el.parentElement || null;
 }
 // popup.js
@@ -251,13 +251,13 @@ function showStatusBanner(type, text) {
   const bannerText = document.getElementById("statusBannerText");
   if (!banner || !bannerText) return;
   banner.className = `status-banner ${type || ""}`.trim();
+  banner.classList?.toggle?.("hidden", false);
   bannerText.textContent = text;
-  banner.style.display = "flex";
 }
 
 function hideStatusBanner() {
   const banner = document.getElementById("statusBanner");
-  if (banner) banner.style.display = "none";
+  banner?.classList?.toggle?.("hidden", true);
 }
 
 function renderResult(data, hostname, currentUrl) {
@@ -383,8 +383,8 @@ function renderResult(data, hostname, currentUrl) {
       showStatusBanner("info", "Cloud AI Offline • Local Shield Active");
 
       // Footer
-      if (toggleContainer) toggleContainer.style.display = "flex";
-      if (backBtn) backBtn.style.display = "none";
+      toggleContainer?.classList?.toggle?.("hidden", false);
+      backBtn?.classList?.toggle?.("hidden", true);
     } else {
       // Complete fallback when no heuristics available
       renderError(errorMsg, hostname, currentUrl);
@@ -481,11 +481,11 @@ function renderResult(data, hostname, currentUrl) {
 
   // Footer Actions
   if (riskScore >= 70) {
-    if (toggleContainer) toggleContainer.style.display = "none";
-    if (backBtn) backBtn.style.display = "inline-flex";
+    toggleContainer?.classList?.toggle?.("hidden", true);
+    backBtn?.classList?.toggle?.("hidden", false);
   } else {
-    if (toggleContainer) toggleContainer.style.display = "flex";
-    if (backBtn) backBtn.style.display = "none";
+    toggleContainer?.classList?.toggle?.("hidden", false);
+    backBtn?.classList?.toggle?.("hidden", true);
   }
 }
 
@@ -557,8 +557,8 @@ function renderError(message, hostname, currentUrl) {
 
   const toggleContainer = document.getElementById("protectionToggleContainer");
   const backBtn = document.getElementById("backBtn");
-  if (toggleContainer) toggleContainer.style.display = "flex";
-  if (backBtn) backBtn.style.display = "none";
+  toggleContainer?.classList?.toggle?.("hidden", false);
+  backBtn?.classList?.toggle?.("hidden", true);
 }
 
 /* ---------- Buttons ---------- */

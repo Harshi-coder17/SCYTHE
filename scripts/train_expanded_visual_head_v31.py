@@ -58,11 +58,13 @@ test_y = []
 print("\n[1/7] Loading Extended Phish360 (13,271 images)...", flush=True)
 with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         sha = r["image_sha256"]
         p = CACHE_CENTER / f"{sha}.npy"
-        if not p.is_file(): continue
+        if not p.is_file():
+            continue
         vec = np.load(p)
         label = int(r["label"])
         split = r.get("split", "train")
@@ -79,9 +81,11 @@ print("\n[2/7] Adding Spatial Multi-Crop Augmentations...", flush=True)
 n_aug = 0
 with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
-        if r.get("split") == "test": continue
+        if r.get("split") == "test":
+            continue
         sha = r["image_sha256"]
         label = int(r["label"])
         pl = CACHE_LEFT / f"{sha}.npy"
@@ -104,9 +108,9 @@ for c in zen_chunks:
     d = np.load(c)
     embs = d["embeddings"]
     lbls = d["labels"].tolist()
-    for v, l in zip(embs, lbls):
+    for v, lbl in zip(embs, lbls):
         train_X.append(v)
-        train_y.append(int(l))
+        train_y.append(int(lbl))
         n_zen += 1
 print(f"  Loaded {n_zen} Zenodo vectors into training set.", flush=True)
 
@@ -115,10 +119,12 @@ print("\n[4/7] Loading PhishingEval 4190...", flush=True)
 n_pe = 0
 with open(PHISHEVAL_PRED, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("image_sha256")
-        if not h: continue
+        if not h:
+            continue
         k = cache_key(h)
         p = PHISHEVAL_CACHE / f"{k}.npy"
         if p.is_file():
@@ -133,14 +139,17 @@ n_prosp = 0
 unique_prosp_shas = set()
 for p in sorted(LGB_ROOT.glob("prospective_reviewed_dev_v*")):
     m = p / "manifest_paired.jsonl"
-    if not m.is_file(): continue
+    if not m.is_file():
+        continue
     for line in open(m, encoding="utf-8"):
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         emb = r.get("embedding", {})
         ep = emb.get("path")
         sha = emb.get("screenshot_sha256") or r.get("screenshot", {}).get("sha256")
-        if not sha or sha in unique_prosp_shas or not ep: continue
+        if not sha or sha in unique_prosp_shas or not ep:
+            continue
         full_ep = p / "evidence" / ep
         if full_ep.is_file():
             train_X.append(np.load(full_ep))
@@ -155,10 +164,12 @@ n_fleet = 0
 if FLEET_CACHE.is_dir() and FLEET_MANIFEST.is_file():
     seen_fleet_shas = set()
     for line in open(FLEET_MANIFEST, encoding="utf-8"):
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         sha = r.get("screenshot_sha256")
-        if not sha or sha in seen_fleet_shas: continue
+        if not sha or sha in seen_fleet_shas:
+            continue
         p = FLEET_CACHE / f"{sha}.npy"
         if p.is_file():
             train_X.append(np.load(p))
@@ -174,12 +185,15 @@ if V25_CACHE.is_dir():
     seen_v25 = set()
     for cf in [LGB_ROOT / "candidate_fusion_v25_qualification" / "cohort.jsonl",
                LGB_ROOT / "candidate_fusion_v25_holdout" / "cohort.jsonl"]:
-        if not cf.is_file(): continue
+        if not cf.is_file():
+            continue
         for line in open(cf, encoding="utf-8"):
-            if not line.strip(): continue
+            if not line.strip():
+                continue
             r = json.loads(line)
             sha = r.get("image", {}).get("sha256")
-            if not sha or sha in seen_v25: continue
+            if not sha or sha in seen_v25:
+                continue
             p = V25_CACHE / f"{sha}.npy"
             if p.is_file():
                 train_X.append(np.load(p))

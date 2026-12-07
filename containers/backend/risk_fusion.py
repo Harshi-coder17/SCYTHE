@@ -305,18 +305,29 @@ class RiskFusionEngine:
         result = release_result if release_result is not None else run_risk_fusion(merged_features)
 
         explanations = self._build_explanations(merged_features, result)
+        sandbox_dict = merged_features["sandbox_features"]
+        malware_detected = bool(sandbox_dict.get("malware_detected"))
+        if malware_detected:
+            malware_detail = str((sandbox_dict.get("malware_scan") or {}).get("details") or "ClamAV signature match")
+            explanations.insert(0, f"ClamAV detected malicious sandbox artifact: {malware_detail}")
+
+        risk_score = 100.0 if malware_detected else result["risk_score"]
+        severity = "CRITICAL" if malware_detected else result["risk_level"]
+        probability = 1.0 if malware_detected else result["probability"]
+        is_placeholder = False if malware_detected else result["is_placeholder"]
 
         return {
             **{key: result[key] for key in ("availability", "error_reason", "model_version", "contract_version",
                                             "release_manifest_sha256", "model_sha256", "elapsed_ms",
                                             "component_availability", "evidence_completeness",
                                             "classification_threshold") if key in result},
-            "risk_score": result["risk_score"],
-            "severity": result["risk_level"],
-            "probability": result["probability"],
+            "risk_score": risk_score,
+            "severity": severity,
+            "probability": probability,
+            "malware_detected": malware_detected,
             "explanations": explanations,
             "iocs": merged_features["cyberintel"].get("iocs", []),
-            "is_placeholder": result["is_placeholder"],
+            "is_placeholder": is_placeholder,
         }
 
     def _build_explanations(self, merged_features: dict, result: dict) -> list:

@@ -31,11 +31,26 @@ from database.database import get_db_session
 from database.models import Scan
 
 from consistency_engine.consistency_engine import ConsistencyEngine
+from tasks import validate_scan_id
 
 logger = logging.getLogger(__name__)
 
 
-from tasks import validate_scan_id
+_PROTECTED_OR_FINAL_STATUSES = {
+    "cancelled",
+    "expired",
+    "failed_timeout",
+    "blocked_by_cyberintel",
+    "sandbox_malware_detected",
+    "sandbox_scan_unavailable",
+    "risk_fusion_done",
+    "risk_fusion_failed",
+    "alert_pipeline_running",
+    "alert_pipeline_retrying",
+    "alert_pipeline_done",
+    "alert_pipeline_failed",
+    "alert_pipeline_dispatch_failed",
+}
 
 
 def _scan_dir(scan_id: str) -> str:
@@ -43,15 +58,20 @@ def _scan_dir(scan_id: str) -> str:
     return os.path.join(settings.SHARED_DIR, scan_id)
 
 
-def _mark_status(scan_id: str, status: str) -> None:
+def _mark_status(scan_id: str, status: str) -> bool:
     try:
         with get_db_session() as db:
-            scan = db.query(Scan).filter(Scan.id == scan_id).first()
+            scan = db.query(Scan).filter(Scan.id == scan_id).with_for_update().first()
             if scan:
+                current = getattr(scan, "status", None)
+                if isinstance(current, str) and current in _PROTECTED_OR_FINAL_STATUSES:
+                    return False
                 scan.status = status
                 db.commit()
+        return True
     except Exception:
         logger.exception("Failed to update scan status to %s for %s", status, scan_id)
+        return True
 
 
 def _load_json(path: str) -> dict:
@@ -72,7 +92,9 @@ def _load_json(path: str) -> dict:
 def consistency_task(self, scan_id: str):
     validate_scan_id(scan_id)
     logger.info("[%s] Stage 3 (consistency) started", scan_id)
-    _mark_status(scan_id, "consistency_running")
+    if not _mark_status(scan_id, "consistency_running"):
+        logger.info("[%s] Skipping consistency_task; scan already in protected/final state", scan_id)
+        return {"scan_id": scan_id, "status": "already_terminal"}
 
     scan_dir = _scan_dir(scan_id)
 
@@ -83,12 +105,10 @@ def consistency_task(self, scan_id: str):
 
         # Load Sandbox DOM hash
         try:
-            sandbox_meta  = _load_json(os.path.join(scan_dir, "sandbox_metadata.json"))
-            sandbox_available = sandbox_meta.get("sandbox_available", True)
+            sandbox_meta = _load_json(os.path.join(scan_dir, "sandbox_metadata.json"))
         except (FileNotFoundError, json.JSONDecodeError):
             logger.warning("[%s] sandbox_metadata.json missing (likely sandbox skipped or crashed)", scan_id)
             sandbox_meta = {}
-            sandbox_available = False
 
         sandbox_png   = os.path.join(scan_dir, "sandbox.png")
 

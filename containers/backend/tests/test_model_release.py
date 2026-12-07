@@ -83,8 +83,11 @@ def complete_synthetic_evidence(evaluation, candidate=None):
         metrics["counts"] = {"tp": 1800, "fn": 200, "fp": 0, "tn": 5000, "unavailable": 0}
         metrics["latency_sample_count"] = 7000
         for success, total, key in ((1800, 2000, "recall_wilson95"), (0, 5000, "false_positive_rate_wilson95")):
-            z = NormalDist().inv_cdf(.975); p = success / total; d = 1 + z * z / total
-            c = (p + z * z / (2 * total)) / d; h = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / d
+            z = NormalDist().inv_cdf(.975)
+            p = success / total
+            d = 1 + z * z / total
+            c = (p + z * z / (2 * total)) / d
+            h = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / d
             metrics[key] = [max(0, c - h), min(1, c + h)]
 
 

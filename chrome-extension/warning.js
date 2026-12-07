@@ -1,3 +1,12 @@
+function isSafeHttpUrl(rawUrl) {
+    try {
+        const parsed = new URL(rawUrl);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+        return false;
+    }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
 
     applyStoredTheme();
@@ -15,19 +24,19 @@ document.addEventListener("DOMContentLoaded", () => {
         "No explanation available.";
 
     let indicators = [];
+    const rawIndicators = params.get("indicators") || "[]";
 
     try {
-
-        indicators = JSON.parse(
-            decodeURIComponent(
-                params.get("indicators") || "[]"
-            )
-        );
-
+        indicators = JSON.parse(rawIndicators);
     } catch {
-
+        try {
+            indicators = JSON.parse(decodeURIComponent(rawIndicators));
+        } catch {
+            indicators = [];
+        }
+    }
+    if (!Array.isArray(indicators)) {
         indicators = [];
-
     }
 
     document.getElementById("website").textContent = url;
@@ -76,21 +85,28 @@ document.addEventListener("DOMContentLoaded", () => {
         window.open(url, "_blank");
     };
 
-    document.getElementById("continueBtn").onclick = () => {
-
-        const ok = confirm(
-            "This website has been marked as dangerous.\n\nAre you sure you want to continue?"
-        );
-
-        if (ok) {
-
-            chrome.runtime.sendMessage({ type: "ALLOW_SITE", url }, () => {
-                window.location.href = url;
-            });
-
+    const continueBtn = document.getElementById("continueBtn");
+    if (continueBtn) {
+        if (!isSafeHttpUrl(url)) {
+            continueBtn.disabled = true;
         }
+        continueBtn.onclick = () => {
+            if (!isSafeHttpUrl(url)) return;
 
-    };
+            const ok = confirm(
+                "This website has been marked as dangerous.\n\nAre you sure you want to continue?"
+            );
+
+            if (ok) {
+
+                chrome.runtime.sendMessage({ type: "ALLOW_SITE", url }, () => {
+                    window.location.href = url;
+                });
+
+            }
+
+        };
+    }
 
 });
 

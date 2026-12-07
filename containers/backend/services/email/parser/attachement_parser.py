@@ -78,6 +78,11 @@ class AttachmentParser:
         if not image_bytes:
             return []
 
+        MAX_QR_IMAGE_BYTES = 15 * 1024 * 1024
+        MAX_QR_IMAGE_PIXELS = 25_000_000
+        if len(image_bytes) > MAX_QR_IMAGE_BYTES:
+            return []
+
         results: list[str] = []
         seen = set()
 
@@ -93,11 +98,17 @@ class AttachmentParser:
             try:
                 from PIL import Image
                 import io
-                img_pil = Image.open(io.BytesIO(image_bytes))
-                decoded = pyzbar.decode(img_pil)
-                for item in decoded:
-                    if item.data:
-                        _add(item.data.decode("utf-8", errors="ignore"))
+                prev_limit = Image.MAX_IMAGE_PIXELS
+                Image.MAX_IMAGE_PIXELS = MAX_QR_IMAGE_PIXELS
+                try:
+                    with Image.open(io.BytesIO(image_bytes)) as img_pil:
+                        if img_pil.width * img_pil.height <= MAX_QR_IMAGE_PIXELS:
+                            decoded = pyzbar.decode(img_pil)
+                            for item in decoded:
+                                if item.data:
+                                    _add(item.data.decode("utf-8", errors="ignore"))
+                finally:
+                    Image.MAX_IMAGE_PIXELS = prev_limit
             except Exception:
                 pass
 

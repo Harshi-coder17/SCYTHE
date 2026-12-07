@@ -23,6 +23,7 @@ security = load("security_scan")
 
 def valid_config():
     env = {"ENVIRONMENT": "production", "REQUIRE_REAL_CERT": "true",
+           "SECRET_KEY": "app-secret-" + "0" * 32,
            "SCYTHE_DB_PASSWORD": "db-secret-" + "a" * 32,
            "POSTGRES_ROOT_PASSWORD": "root-secret-" + "b" * 32,
            "REDIS_PASSWORD": "redis-secret-" + "c" * 32,
@@ -151,9 +152,13 @@ def test_production_rejects_enabled_or_unset_experimental_shadow_scoring():
 def test_real_production_overlay_merge_uses_dummy_values_and_preserves_tls_tmpfs(tmp_path):
     file = tmp_path / "fixture.env"
     values = {name: f"{name.lower()}-fixture-only-credential-0123456789" for name in (
-        "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
+        "SECRET_KEY", "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
         "SANDBOX_RUNNER_SECRET", "BACKUP_ENCRYPTION_KEY")}
-    values.update(SCYTHE_PUBLIC_HOST="scythe-project.com", SCYTHE_PUBLIC_ORIGIN="https://scythe-project.com")
+    values.update(
+        SCYTHE_PUBLIC_HOST="scythe-project.com",
+        SCYTHE_PUBLIC_ORIGIN="https://scythe-project.com",
+        SANDBOX_IMAGE="sha256:" + "a" * 64,
+    )
     file.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n")
     try:
         config = production.merged_config(file)
@@ -236,3 +241,31 @@ def test_secret_snapshot_does_not_copy_ignored_environment_or_external_links(tmp
     security.source_snapshot(output)
     assert (output / "source.py").is_file()
     assert not (output / ".env").exists()
+
+
+def test_sandbox_sync_script_passes_on_repository():
+    sandbox_sync = load("check_sandbox_sync")
+    sandbox_sync.main()
+
+
+def test_secret_sync_redacts_mismatched_values(tmp_path, monkeypatch, capsys):
+    secret_sync = load("check_secret_sync")
+    root_env = tmp_path / ".env"
+    backend_env = tmp_path / "containers" / "backend" / ".env"
+    backend_env.parent.mkdir(parents=True)
+    root_secret = "secret-alpha-value-123456"
+    backend_secret = "secret-beta-value-987654"
+    root_env.write_text(f"SCYTHE_DB_PASSWORD={root_secret}\n", encoding="utf-8")
+    backend_env.write_text(f"SCYTHE_DB_PASSWORD={backend_secret}\n", encoding="utf-8")
+    fake_script = tmp_path / "scripts" / "check_secret_sync.py"
+    fake_script.parent.mkdir(parents=True)
+    monkeypatch.setattr(secret_sync, "__file__", str(fake_script))
+
+    with pytest.raises(SystemExit) as exc:
+        secret_sync.main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert root_secret not in captured.err and root_secret not in captured.out
+    assert backend_secret not in captured.err and backend_secret not in captured.out
+    assert "<redacted" in captured.err
+

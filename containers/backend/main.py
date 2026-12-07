@@ -140,7 +140,7 @@ app.add_middleware(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
-    allow_origin_regex=r"^chrome-extension://.*$",
+    allow_origin_regex=None if settings.is_production else r"^chrome-extension://.*$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
@@ -156,19 +156,47 @@ async def add_security_headers(request: Request, call_next):
 
 MAX_BODY_SIZE = 50 * 1024 * 1024  # 50MB max body size (M15)
 
+
+class _BodyTooLargeError(Exception):
+    pass
+
+
+def _body_too_large_response(path: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={"error": True, "status_code": 413, "detail": "Request body exceeds 50MB limit", "path": path},
+    )
+
+
 @app.middleware("http")
 async def limit_request_body_size(request: Request, call_next):
     content_length = request.headers.get("content-length")
     if content_length:
         try:
             if int(content_length) > MAX_BODY_SIZE:
-                return JSONResponse(
-                    status_code=413,
-                    content={"error": True, "status_code": 413, "detail": "Request body exceeds 50MB limit", "path": request.url.path},
-                )
+                return _body_too_large_response(request.url.path)
         except ValueError:
             pass
-    return await call_next(request)
+
+    orig_receive = getattr(request, "_receive", None)
+    if callable(orig_receive):
+        received_bytes = 0
+
+        async def _bounded_receive():
+            nonlocal received_bytes
+            message = await orig_receive()
+            if message.get("type") == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > MAX_BODY_SIZE:
+                    raise _BodyTooLargeError()
+            return message
+
+        request._receive = _bounded_receive
+
+    try:
+        return await call_next(request)
+    except _BodyTooLargeError:
+        return _body_too_large_response(request.url.path)
 
 @app.middleware("http")
 async def audit_logging_middleware(request: Request, call_next):
@@ -288,8 +316,9 @@ async def _ws_frame_auth(websocket: WebSocket) -> Optional[str]:
                 logger.warning("WebSocket JWT has no 'sub' claim — closing")
                 return None
             user = db.query(User).filter(User.id == user_id).first()
-            if not user or (hasattr(user, "is_active") and not user.is_active):
-                logger.warning("WebSocket auth failed: user %s not found or inactive", user_id)
+            from auth.dependencies import is_token_version_valid
+            if not user or (hasattr(user, "is_active") and not user.is_active) or not is_token_version_valid(user, payload):
+                logger.warning("WebSocket auth failed: user %s not found, inactive, or token version stale", user_id)
                 return None
     except JWTError:
         logger.warning("WebSocket auth frame contains invalid or revoked JWT — closing")
@@ -324,6 +353,8 @@ async def ws_scan(websocket: WebSocket, scan_id: str):
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         websocket_manager.disconnect_browser(scan_id)
 
 
@@ -342,4 +373,6 @@ async def ws_user(websocket: WebSocket, user_id: str):
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         await websocket_manager.disconnect_user(user_id, websocket)

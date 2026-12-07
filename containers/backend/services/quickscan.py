@@ -134,6 +134,19 @@ _UGC_EXCLUSION_PATTERNS = frozenset({
     "forms.gle",
     "forms.office.com",
     "typeform.com",
+    # Public Blogging / Website Builders / Tunnels:
+    "blogspot.com",
+    "wordpress.com",
+    "wixsite.com",
+    "weebly.com",
+    "medium.com",
+    "substack.com",
+    "tumblr.com",
+    "carrd.co",
+    "webflow.io",
+    "trycloudflare.com",
+    "ngrok-free.app",
+    "ngrok.io",
 })
 
 
@@ -227,8 +240,9 @@ def _check_trusted_infrastructure(url: str, domain: str) -> tuple[bool, str]:
     if any(reg_domain == td or fqdn == td or fqdn.endswith("." + td) for td in trusted_list):
         return True, f"Verified infrastructure of trusted domain: {reg_domain or fqdn}"
 
-    # 3. Check Tranco Top 10K ranking
-    if reg_domain and reg_domain in _TRANCO_TOP_10K:
+    # 4. Broad Tranco Top 10K auto-allowlisting is disabled by default so top-ranked
+    # domains with arbitrary hosted content are still evaluated byCyberIntel & ML.
+    if getattr(settings, "QUICKSCAN_AUTO_ALLOWLIST_TRANCO", False) and reg_domain and reg_domain in _TRANCO_TOP_10K:
         return True, f"Verified infrastructure of Tranco Top 10K global domain: {reg_domain}"
 
     return False, ""
@@ -249,7 +263,12 @@ def run_quickscan(payload: QuickScanRequest, user, db) -> QuickScanResponse:
     # ── Redis cache check ──────────────────────────────────────────────────
     # Only real verdicts are stored here (see caching logic below), so a
     # cache hit always contains a trustworthy is_placeholder=False result.
-    cached_raw = _redis_client.get(_cache_key(url))
+    cached_raw = None
+    if _redis_client is not None:
+        try:
+            cached_raw = _redis_client.get(_cache_key(url))
+        except redis.exceptions.RedisError as exc:
+            logger.warning("[quickscan] Redis cache read failed for %s: %s", url, exc)
     if cached_raw:
         cached = json.loads(cached_raw)
         cached["url"] = url
@@ -261,7 +280,12 @@ def run_quickscan(payload: QuickScanRequest, user, db) -> QuickScanResponse:
     whitelist_reason = ""
 
     # ── Tier-0 Global Threat Intel Feed check (<1ms) ──────────────────────
-    is_feed_threat, feed_reason, feed_meta = query_threat_feed(_redis_client, url)
+    is_feed_threat, feed_reason, feed_meta = False, "", {}
+    if _redis_client is not None:
+        try:
+            is_feed_threat, feed_reason, feed_meta = query_threat_feed(_redis_client, url)
+        except redis.exceptions.RedisError as exc:
+            logger.warning("[quickscan] Tier-0 Redis feed lookup failed for %s: %s", url, exc)
     if is_feed_threat:
         risk_score = 100.0
         risk_level = RiskLevel.CRITICAL
@@ -392,12 +416,15 @@ def run_quickscan(payload: QuickScanRequest, user, db) -> QuickScanResponse:
     # within the TTL window receive the identical fabricated score, creating
     # a false appearance of deterministic confidence.
     # Only cache when is_placeholder is False (real model verdict).
-    if not is_placeholder:
-        _redis_client.setex(
-            _cache_key(url),
-            _CACHE_TTL_SECONDS,
-            response.model_dump_json(),
-        )
+    if not is_placeholder and _redis_client is not None:
+        try:
+            _redis_client.setex(
+                _cache_key(url),
+                _CACHE_TTL_SECONDS,
+                response.model_dump_json(),
+            )
+        except redis.exceptions.RedisError as exc:
+            logger.warning("[quickscan] Redis cache write failed for %s: %s", url, exc)
     else:
         logger.debug(
             "[quickscan] Skipping Redis cache for %s — is_placeholder=True "

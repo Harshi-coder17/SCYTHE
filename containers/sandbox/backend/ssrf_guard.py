@@ -94,10 +94,16 @@ def _is_fast_path_blocked_hostname(host):
     return host == "localhost" or host == "::1" or host == "[::1]"
 
 
+_ALLOWED_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+
+
 async def is_target_allowed(url, allow_private_targets=False):
+    parsed = urlparse(url or "")
+    if (parsed.scheme or "").lower() not in _ALLOWED_SCHEMES:
+        return False
     if allow_private_targets:
         return True
-    host = urlparse(url).hostname
+    host = parsed.hostname
     if not host:
         return False
     if _is_fast_path_blocked_hostname(host):

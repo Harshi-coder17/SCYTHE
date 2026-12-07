@@ -47,10 +47,12 @@ test_y = []
 print("\n[1/4] Loading Extended Phish360 (13,271 images)...")
 with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         p = CACHE_EXTENDED / f"{r['image_sha256']}.npy"
-        if not p.is_file(): continue
+        if not p.is_file():
+            continue
         vec = np.load(p)
         label = int(r["label"])
         split = r.get("split", "train")
@@ -70,9 +72,9 @@ for c in zen_chunks:
     d = np.load(c)
     embs = d["embeddings"]
     lbls = d["labels"].tolist()
-    for v, l in zip(embs, lbls):
+    for v, lbl in zip(embs, lbls):
         all_X.append(v)
-        all_y.append(int(l))
+        all_y.append(int(lbl))
         n_zen += 1
 print(f"  Loaded {n_zen} Zenodo vectors.")
 
@@ -81,10 +83,12 @@ print("\n[3/4] Loading PhishingEval 4190 (2,099 images)...")
 n_pe = 0
 with open(PHISHEVAL_PRED, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("image_sha256")
-        if not h: continue
+        if not h:
+            continue
         k = cache_key(h)
         p = PHISHEVAL_CACHE / f"{k}.npy"
         if p.is_file():
@@ -98,10 +102,12 @@ print("\n[4/4] Loading Zenodo Import v1 (833 images)...")
 n_zi = 0
 with open(ZENODO_IMPORT_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("screenshot_sha256")
-        if not h: continue
+        if not h:
+            continue
         p = ZENODO_IMPORT_CACHE / f"{h}.npy"
         if p.is_file():
             all_X.append(np.load(p))

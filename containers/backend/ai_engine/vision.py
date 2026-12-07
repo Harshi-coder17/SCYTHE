@@ -267,8 +267,28 @@ def _get_or_load_mobileclip():
     if not vendor_dir:
         raise FileNotFoundError("ml-mobileclip vendor directory not found")
 
+    import hashlib
     import joblib
     import torch
+
+    expected_sha256 = (getattr(settings, "MOBILECLIP_CLASSIFIER_SHA256", "") if settings else "").strip().lower()
+    if not expected_sha256:
+        checksum_manifest = artifact_dir / "checksums.sha256"
+        if checksum_manifest.is_file():
+            for line in checksum_manifest.read_text(encoding="utf-8").splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[1].lstrip("*") == "classifier.joblib":
+                    expected_sha256 = parts[0].lower()
+                    break
+    if not expected_sha256:
+        raise RuntimeError("Refusing to deserialize unverified classifier.joblib without pinned SHA-256 digest")
+
+    digest = hashlib.sha256()
+    with open(classifier_path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            digest.update(chunk)
+    if digest.hexdigest().lower() != expected_sha256:
+        raise RuntimeError("classifier.joblib SHA-256 checksum mismatch; refusing unsafe deserialization")
 
     classifier = joblib.load(str(classifier_path))
 

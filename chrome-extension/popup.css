@@ -1,8 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
 /* ==========================================================================
    CSS CUSTOM VARIABLES & THEMING (Retained exact color palette)
    ========================================================================== */
+.hidden {
+  display: none !important;
+}
+
 :root {
   /* Common Accent Colors (Same across themes) */
   --primary-blue: #3B82F6;

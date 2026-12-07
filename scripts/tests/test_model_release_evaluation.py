@@ -188,7 +188,8 @@ def test_export_evidence_creates_exact_verified_bundle(registered, tmp_path):
     assert report["verified"] and report["passed"]
 
     out_dir = tmp_path / "exported_bundle"
-    evidence_map = release.export_evidence(path, predictions_path, out_dir, report)
+    release.export_evidence(path, predictions_path, out_dir, report)
+    assert report["evidence_files"]
     ev_root = out_dir / "evidence"
     assert ev_root.is_dir()
     for name in ("registration.json", "holdout.jsonl", "independent_evidence.jsonl",

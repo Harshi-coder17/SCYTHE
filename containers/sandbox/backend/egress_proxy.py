@@ -68,25 +68,74 @@ logger = logging.getLogger("phishing_sandbox.egress_proxy")
 
 DEFAULT_PORT = 3128
 _MAX_CONCURRENT_TUNNELS = 50
-_tunnel_semaphore = None
+_ALLOWED_PROXY_PORTS = frozenset({80, 443})
+_MAX_LINE_BYTES = 8192
+_MAX_HEADER_BYTES = 65536
+_MAX_HEADER_COUNT = 100
+_READ_TIMEOUT_SECONDS = 15.0
+_PIPE_IDLE_TIMEOUT_SECONDS = 60.0
+_CONNECT_TIMEOUT_SECONDS = 15.0
+_loop_semaphores: dict[int, asyncio.Semaphore] = {}
 
 
 def _get_semaphore() -> asyncio.Semaphore:
-    global _tunnel_semaphore
-    if _tunnel_semaphore is None:
-        _tunnel_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_TUNNELS)
-    return _tunnel_semaphore
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    sem = _loop_semaphores.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(_MAX_CONCURRENT_TUNNELS)
+        _loop_semaphores[key] = sem
+    return sem
+
+
+def _parse_connect_target(target: str) -> tuple[str, int] | None:
+    target = (target or "").strip()
+    if not target:
+        return None
+    if target.startswith("["):
+        end = target.find("]")
+        if end == -1:
+            return None
+        host = target[1:end]
+        rest = target[end + 1 :]
+        if not rest:
+            port = 443
+        elif rest.startswith(":") and rest[1:].isdigit():
+            port = int(rest[1:])
+        else:
+            return None
+    else:
+        if ":" in target:
+            host, port_str = target.rsplit(":", 1)
+            if not port_str.isdigit():
+                return None
+            port = int(port_str)
+        else:
+            host, port = target, 443
+    if not host or port < 1 or port > 65535:
+        return None
+    return host, port
+
+
+def _strip_proxy_headers(raw_lines: list[bytes]) -> bytes:
+    filtered = []
+    for line in raw_lines:
+        lower_name = line.split(b":", 1)[0].strip().lower()
+        if lower_name.startswith(b"proxy-"):
+            continue
+        filtered.append(line)
+    return b"".join(filtered)
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     try:
         while True:
-            data = await reader.read(65536)
+            data = await asyncio.wait_for(reader.read(65536), timeout=_PIPE_IDLE_TIMEOUT_SECONDS)
             if not data:
                 break
             writer.write(data)
             await writer.drain()
-    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, asyncio.TimeoutError):
         pass
     except Exception as e:
         logger.debug("egress proxy pipe ended: %s", e)
@@ -98,6 +147,12 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
 
 
 async def _handle_connect(client_reader, client_writer, host, port, upstream_proxy, allow_private_targets):
+    if port not in _ALLOWED_PROXY_PORTS:
+        logger.warning("egress proxy blocked CONNECT to disallowed port %s on %s", port, host)
+        client_writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+        await client_writer.drain()
+        return
+
     validated_ip = await resolve_validated_ip(host, allow_private_targets=allow_private_targets)
     if validated_ip is None:
         logger.warning("egress proxy blocked CONNECT to %s:%s (no validated public IP)", host, port)
@@ -108,10 +163,19 @@ async def _handle_connect(client_reader, client_writer, host, port, upstream_pro
     try:
         if upstream_proxy:
             up_host, up_port = upstream_proxy
-            upstream_reader, upstream_writer = await asyncio.open_connection(up_host, up_port)
-            upstream_writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(up_host, up_port),
+                timeout=_CONNECT_TIMEOUT_SECONDS,
+            )
+            host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            upstream_writer.write(
+                f"CONNECT {host_header}:{port} HTTP/1.1\r\nHost: {host_header}:{port}\r\n\r\n".encode()
+            )
             await upstream_writer.drain()
-            response = await upstream_reader.readuntil(b"\r\n\r\n")
+            response = await asyncio.wait_for(
+                upstream_reader.readuntil(b"\r\n\r\n"),
+                timeout=_READ_TIMEOUT_SECONDS,
+            )
             if b"200" not in response.split(b"\r\n", 1)[0]:
                 client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 await client_writer.drain()
@@ -119,7 +183,10 @@ async def _handle_connect(client_reader, client_writer, host, port, upstream_pro
         else:
             # The core case: connect directly to the EXACT IP just
             # validated. No second hostname resolution happens here.
-            upstream_reader, upstream_writer = await asyncio.open_connection(validated_ip, port)
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(validated_ip, port),
+                timeout=_CONNECT_TIMEOUT_SECONDS,
+            )
     except Exception as e:
         logger.warning("egress proxy could not connect upstream for %s:%s: %s", host, port, e, exc_info=True)
         client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -147,9 +214,24 @@ async def _handle_plain_http(client_reader, client_writer, request_line, headers
         return
 
     parsed = urlparse(target)
-    host, port = parsed.hostname, (parsed.port or 80)
+    if (parsed.scheme or "").lower() not in {"http", "https"}:
+        client_writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+        await client_writer.drain()
+        return
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        client_writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        await client_writer.drain()
+        return
+    host, port = parsed.hostname, (parsed_port or (443 if parsed.scheme.lower() == "https" else 80))
     if not host:
         client_writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        await client_writer.drain()
+        return
+    if port not in _ALLOWED_PROXY_PORTS:
+        logger.warning("egress proxy blocked HTTP request to disallowed port %s on %s", port, host)
+        client_writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
         await client_writer.drain()
         return
 
@@ -162,7 +244,10 @@ async def _handle_plain_http(client_reader, client_writer, request_line, headers
 
     connect_to = upstream_proxy if upstream_proxy else (validated_ip, port)
     try:
-        upstream_reader, upstream_writer = await asyncio.open_connection(*connect_to)
+        upstream_reader, upstream_writer = await asyncio.wait_for(
+            asyncio.open_connection(*connect_to),
+            timeout=_CONNECT_TIMEOUT_SECONDS,
+        )
     except Exception as e:
         logger.warning("egress proxy could not connect upstream for %s: %s", host, e, exc_info=True)
         client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -183,8 +268,8 @@ async def _handle_plain_http(client_reader, client_writer, request_line, headers
     )
 
 
-async def _handle_client(client_reader, client_writer, upstream_proxy, allow_private_targets):
-    sem = _get_semaphore()
+async def _handle_client(client_reader, client_writer, upstream_proxy, allow_private_targets, semaphore=None):
+    sem = semaphore or _get_semaphore()
     if sem.locked():
         logger.warning("Egress proxy concurrency limit (%d) reached — rejecting connection", _MAX_CONCURRENT_TUNNELS)
         try:
@@ -217,27 +302,58 @@ async def _handle_client(client_reader, client_writer, upstream_proxy, allow_pri
 
     try:
         try:
-            request_line_bytes = await client_reader.readline()
+            request_line_bytes = await asyncio.wait_for(
+                client_reader.readline(),
+                timeout=_READ_TIMEOUT_SECONDS,
+            )
             if not request_line_bytes:
+                return
+            if len(request_line_bytes) > _MAX_LINE_BYTES:
+                client_writer.write(b"HTTP/1.1 414 URI Too Long\r\n\r\n")
+                await client_writer.drain()
                 return
             request_line = request_line_bytes.decode(errors="ignore").strip()
 
-            headers_blob = b""
+            header_lines = []
+            total_header_bytes = 0
             while True:
-                line = await client_reader.readline()
-                headers_blob += line
+                line = await asyncio.wait_for(
+                    client_reader.readline(),
+                    timeout=_READ_TIMEOUT_SECONDS,
+                )
+                total_header_bytes += len(line)
+                if total_header_bytes > _MAX_HEADER_BYTES or len(header_lines) >= _MAX_HEADER_COUNT:
+                    client_writer.write(b"HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n")
+                    await client_writer.drain()
+                    return
+                header_lines.append(line)
                 if line in (b"\r\n", b""):
                     break
 
-            if request_line.upper().startswith("CONNECT"):
-                _, target, _ = request_line.split(" ", 2)
-                host, _, port_str = target.partition(":")
-                port = int(port_str) if port_str else 443
+            if request_line.upper().startswith("CONNECT "):
+                parts = request_line.split(" ", 2)
+                if len(parts) < 2:
+                    client_writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                    await client_writer.drain()
+                    return
+                parsed_target = _parse_connect_target(parts[1])
+                if not parsed_target:
+                    client_writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                    await client_writer.drain()
+                    return
+                host, port = parsed_target
                 await _handle_connect(client_reader, client_writer, host, port,
                                       upstream_proxy, allow_private_targets)
             else:
+                headers_blob = _strip_proxy_headers(header_lines) if not upstream_proxy else b"".join(header_lines)
                 await _handle_plain_http(client_reader, client_writer, request_line, headers_blob,
                                           upstream_proxy, allow_private_targets)
+        except asyncio.TimeoutError:
+            try:
+                client_writer.write(b"HTTP/1.1 408 Request Timeout\r\n\r\n")
+                await client_writer.drain()
+            except Exception:
+                pass
         except Exception as e:
             logger.debug("egress proxy client handler ended: %s", e)
         finally:
@@ -256,8 +372,9 @@ async def start_egress_proxy(port=DEFAULT_PORT, upstream_proxy=None, allow_priva
     see scan_url's `proxy` parameter). See the "KNOWN TRADE-OFF" note
     in this module's docstring for what's given up in that mode.
     """
+    loop_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_TUNNELS)
     server = await asyncio.start_server(
-        lambda r, w: _handle_client(r, w, upstream_proxy, allow_private_targets),
+        lambda r, w: _handle_client(r, w, upstream_proxy, allow_private_targets, semaphore=loop_semaphore),
         host="127.0.0.1", port=port,
     )
     logger.info("Egress proxy listening on 127.0.0.1:%s%s", port,

@@ -3,7 +3,7 @@
 FROM ghcr.io/tecnativa/docker-socket-proxy@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
 
 USER root
-RUN apk add --no-cache --upgrade \
-    libcrypto3=3.5.9-r0 \
-    libssl3=3.5.9-r0 \
-    pcre2=10.49-r0
+RUN apk upgrade --no-cache \
+    libcrypto3 \
+    libssl3 \
+    pcre2

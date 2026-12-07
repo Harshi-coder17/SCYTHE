@@ -28,10 +28,11 @@ if not password:
         sys.exit(1)
 args.password = password
 
+_host_name = (urllib.parse.urlparse(args.host).hostname or "").lower()
 ctx = ssl.create_default_context()
 if args.ca_bundle and os.path.exists(args.ca_bundle):
     ctx.load_verify_locations(args.ca_bundle)
-elif args.insecure or "localhost" in args.host or "127.0.0.1" in args.host:
+elif args.insecure or _host_name in {"localhost", "127.0.0.1", "::1"}:
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     print("[WARNING] TLS verification disabled (--insecure or localhost target). Do not use across untrusted networks.")
@@ -41,7 +42,7 @@ valid_png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 screenshot_b64 = base64.b64encode(valid_png).decode()
 
 def run_cmd(cmd_args):
-    return subprocess.check_output(cmd_args).decode().strip()
+    return subprocess.check_output(cmd_args).decode("utf-8", errors="replace").strip()
 
 print("=======================================================================")
 print("                      SCYTHE PIPELINE SCANNER                           ")

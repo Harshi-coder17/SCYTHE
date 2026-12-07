@@ -20,7 +20,6 @@ import logging
 from typing import Optional
 
 from PIL import Image
-Image.MAX_IMAGE_PIXELS = 25_000_000  # 5,000 x 5,000 px limit (~100MB max RGBA memory)
 
 try:
     import imagehash
@@ -33,6 +32,8 @@ import numpy as np
 from ai_engine.ocr import extract_text
 from ai_engine.vision import analyze_screenshot
 from ai_engine.dom_extractor import extract_features
+
+Image.MAX_IMAGE_PIXELS = 25_000_000  # 5,000 x 5,000 px limit (~100MB max RGBA memory)
 
 logger = logging.getLogger(__name__)
 

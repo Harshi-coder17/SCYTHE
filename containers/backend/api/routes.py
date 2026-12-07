@@ -111,7 +111,10 @@ def full_scan(
     url_str = str(payload.url)
     
     # 1. Quick cache check
-    quick_result = run_quickscan(payload=QuickScanRequest(url=url_str), user=current_user, db=db)
+    try:
+        quick_result = run_quickscan(payload=QuickScanRequest(url=url_str), user=current_user, db=db)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     qr_dict = quick_result if isinstance(quick_result, dict) else quick_result.model_dump()
     if qr_dict.get("status") == "cached":
         return FullScanResponse(
@@ -120,26 +123,31 @@ def full_scan(
             screenshot_saved_path=None
         )
         
-    # 2. Server-side capture (offloaded to thread executor to prevent worker starvation)
+    # 2. Server-side capture (offloaded to thread executor without blocking caller on timeout)
     from services.capture import capture_url, CaptureUnavailable
     from services.url_policy import UnsafeURL
     import base64
     import concurrent.futures
     
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = None
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(capture_url, url_str)
-            png_bytes, html_content = future.result(timeout=90)
+        future = executor.submit(capture_url, url_str)
+        png_bytes, html_content = future.result(timeout=90)
     except UnsafeURL as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except CaptureUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (TimeoutError, concurrent.futures.TimeoutError) as exc:
+        if future is not None:
+            future.cancel()
         logger.warning("Server capture timed out for url=%s", url_str)
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Server capture timed out. Please try again shortly.",
         ) from exc
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
     b64_png = base64.b64encode(png_bytes).decode('ascii')
     
     # 3. Call stage2_analysis natively

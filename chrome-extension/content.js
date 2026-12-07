@@ -129,7 +129,7 @@ const suspiciousWords = [
 ];
 
 const pageText =
-document.body.innerText.toLowerCase();
+(document.body?.innerText || document.documentElement?.textContent || "").toLowerCase();
 
 if (
     suspiciousWords.some(word => pageText.includes(word))
@@ -244,12 +244,14 @@ new MutationObserver(() => {
     detectBitBOverlays();
 });
 
-observer.observe(document.documentElement, {
+if (document.documentElement) {
+    observer.observe(document.documentElement, {
 
-    childList: true,
-    subtree: true
+        childList: true,
+        subtree: true
 
-});
+    });
+}
 
 // -------------------------
 // 11. Browser-in-the-Browser (BitB) Detection
