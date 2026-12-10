@@ -122,6 +122,7 @@ import random
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -791,6 +792,81 @@ DOM_SNAPSHOT_SCRIPT = """
 # Main scan
 # ---------------------------------------------------------------------------
 
+
+async def _wait_for_paint_and_hydration(page, max_ms: int = 2500) -> None:
+    """Wait up to max_ms for fonts, initial paint (2x rAF), and SPA hydration."""
+    deadline = time.monotonic() + (max_ms / 1000.0)
+
+    async def _settle() -> None:
+        remaining_ms = max(50, int((deadline - time.monotonic()) * 1000))
+        await page.evaluate(
+            """async (timeoutMs) => {
+                const deadlineMs = Date.now() + timeoutMs;
+                const raceTimeout = (promise, ms) => Promise.race([
+                    promise.catch(() => undefined),
+                    new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))),
+                ]);
+                if (document.fonts && document.fonts.ready) {
+                    await raceTimeout(document.fonts.ready, deadlineMs - Date.now());
+                }
+                await raceTimeout(
+                    new Promise((resolve) => {
+                        if (typeof requestAnimationFrame === "function") {
+                            requestAnimationFrame(() => requestAnimationFrame(resolve));
+                        } else {
+                            setTimeout(resolve, 16);
+                        }
+                    }),
+                    Math.min(250, Math.max(0, deadlineMs - Date.now()))
+                );
+            }""",
+            remaining_ms,
+        )
+
+        waited = False
+        while time.monotonic() < deadline:
+            state = await page.evaluate(
+                """() => {
+                    const ready = document.readyState === "complete";
+                    const roots = Array.from(document.querySelectorAll("#root, #app, #__next"));
+                    const hasEmptyRoot = roots.some(
+                        (el) => el.childElementCount === 0 && (el.textContent || "").trim().length === 0
+                    );
+                    return { ready, hasEmptyRoot };
+                }"""
+            )
+            if state.get("ready") and not state.get("hasEmptyRoot"):
+                break
+            slice_sec = min(0.15, deadline - time.monotonic())
+            if slice_sec <= 0:
+                break
+            waited = True
+            await asyncio.sleep(slice_sec)
+
+        if waited and time.monotonic() < deadline:
+            final_ms = max(16, int((deadline - time.monotonic()) * 1000))
+            await page.evaluate(
+                """async (timeoutMs) => {
+                    await Promise.race([
+                        new Promise((resolve) => {
+                            if (typeof requestAnimationFrame === "function") {
+                                requestAnimationFrame(() => resolve());
+                            } else {
+                                setTimeout(resolve, 16);
+                            }
+                        }),
+                        new Promise((resolve) => setTimeout(resolve, Math.min(200, Math.max(0, timeoutMs)))),
+                    ]);
+                }""",
+                final_ms,
+            )
+
+    try:
+        await asyncio.wait_for(_settle(), timeout=max_ms / 1000.0)
+    except (asyncio.TimeoutError, Exception):
+        pass
+
+
 async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     challenge_wait_seconds=10, proxy=None,
                     storage_state=None, simulate_human=True,
@@ -915,6 +991,9 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     "--disable-quic",
                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                     "--disable-features=QUIC,HttpsFirstBalancedModeAutoEnable,WebRtcHideLocalIpsWithMdns",
+                    "--use-gl=angle",
+                    "--use-angle=swiftshader",
+                    "--enable-unsafe-swiftshader",
                 ],
             )
         context_kwargs = {
@@ -1035,7 +1114,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     await simulate_human_behavior(page)
                     mark("human-behavior simulation done")
 
-                await page.wait_for_timeout(1000)
+                await _wait_for_paint_and_hydration(page, max_ms=2500)
 
                 scan_end_time = now_iso() if main_response is not None else None
 

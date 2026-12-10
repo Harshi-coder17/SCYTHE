@@ -535,3 +535,35 @@ def test_aggregate_passed_cannot_bypass_qualification(tmp_path, problem):
     evaluation_path.write_text(json.dumps(evaluation))
     with pytest.raises(ReleaseUnavailable, match="qualification_"):
         verify_release(str(tmp_path), rehash(tmp_path))
+
+
+def test_quick_api_uses_configured_inference_timeout_and_auto_warm(monkeypatch):
+    import celery_worker
+    from risk_fusion import run_risk_fusion
+
+    job = Mock()
+    job.get.return_value = {
+        "is_placeholder": True,
+        "availability": "unavailable",
+        "automatic_decision": False,
+        "risk_level": "UNKNOWN",
+        "risk_score": None,
+        "probability": None,
+        "error_reason": "timeout",
+    }
+    with patch("config.settings.MODEL_RELEASE_ENABLED", True), \
+            patch("config.settings.MODEL_INFERENCE_TIMEOUT_SEC", 17), \
+            patch("tasks.model_inference.model_inference_task.apply_async", return_value=job) as dispatch:
+        run_risk_fusion({"url": "https://example.org/"})
+    assert dispatch.call_args.kwargs["expires"] == 27
+    job.get.assert_called_once_with(timeout=17)
+
+    send = Mock()
+    monkeypatch.setattr(celery_worker.celery, "send_task", send)
+    monkeypatch.setattr(celery_worker.settings, "MODEL_RELEASE_ENABLED", True)
+    monkeypatch.setattr(celery_worker.settings, "AUTO_WARM_MODEL_RELEASE", True)
+    celery_worker._auto_warm_models_worker(sender=Mock(hostname="worker@box"))
+    send.assert_not_called()
+    celery_worker._auto_warm_models_worker(sender=Mock(hostname="models@box"))
+    send.assert_called_once_with("tasks.warm_model_release", queue="models")
+

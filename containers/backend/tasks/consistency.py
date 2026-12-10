@@ -111,13 +111,17 @@ def consistency_task(self, scan_id: str):
             sandbox_meta = {}
 
         sandbox_png   = os.path.join(scan_dir, "sandbox.png")
+        sandbox_available = (
+            sandbox_meta.get("sandbox_available") is not False
+            and os.path.exists(sandbox_png)
+        )
 
         # Bug fix: the sandbox container never writes sandbox.html.
         # It writes its DOM data into sandbox_metadata.json["dom_content"].
         # Fall back to browser.html when sandbox.html is absent, and flag it
         # so ConsistencyEngine marks the DOM channel as indeterminate.
         sandbox_html_candidate = os.path.join(scan_dir, "sandbox.html")
-        sandbox_html_available = os.path.exists(sandbox_html_candidate)
+        sandbox_html_available = sandbox_available and os.path.exists(sandbox_html_candidate)
         sandbox_html = sandbox_html_candidate if sandbox_html_available else browser_html
 
         browser_artifacts = {
@@ -129,6 +133,7 @@ def consistency_task(self, scan_id: str):
             "metadata": sandbox_meta,
             "png_path": sandbox_png,
             "html_path": sandbox_html,
+            "sandbox_available": sandbox_available,
             # Downstream consistency_engine uses this flag to mark DOM
             # comparison as indeterminate when no independent sandbox HTML
             # snapshot was produced.

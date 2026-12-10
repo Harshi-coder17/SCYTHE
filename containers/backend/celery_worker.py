@@ -15,8 +15,13 @@ Architecture note:
     Celery 5.x with `ModuleNotFoundError: No module named 'tasks'`.
 """
 
+import logging
+
 from celery import Celery
+from celery.signals import worker_ready
 from config import settings
+
+logger = logging.getLogger(__name__)
 
 
 celery = Celery(
@@ -82,6 +87,21 @@ celery.conf.update(
         "tasks.email_consistency": {"queue": "default"},
     },
 )
+
+@worker_ready.connect
+def _auto_warm_models_worker(sender=None, **_kwargs):
+    """Pre-warm verified release models when the dedicated models worker boots."""
+    hostname = getattr(sender, "hostname", "") or ""
+    if not hostname.startswith("models@"):
+        return
+    if not settings.MODEL_RELEASE_ENABLED or not getattr(settings, "AUTO_WARM_MODEL_RELEASE", True):
+        return
+    try:
+        celery.send_task("tasks.warm_model_release", queue="models")
+        logger.info("Dispatched startup model release warmup on models worker (%s)", hostname)
+    except Exception as exc:
+        logger.warning("Could not enqueue startup model release warmup: %s", exc)
+
 
 if __name__ == "__main__":
     # Run via: celery -A celery_worker worker --loglevel=info

@@ -276,14 +276,10 @@ def run_stage2_analysis(payload: Stage2Request, user, db) -> Stage2Response:
     # ── Queue Celery pipeline ─────────────────────────────────────────────
     from tasks.browser_features import browser_features_task
     try:
-        from services.url_policy import hostname_matches
-        from urllib.parse import urlparse
-        hostname = urlparse(url).hostname or ""
-        allowlisted = any(hostname_matches(hostname, domain) for domain in settings.TRUSTED_ALLOWLIST_DOMAINS)
-        # With the default unconditional sandbox policy, independent branches
-        # start together; the immutable callback runs once after both complete.
-        # A nonzero preliminary gate still requires browser features first.
-        if not allowlisted and settings.SANDBOX_PRELIMINARY_THRESHOLD == 0:
+        # Per v10 pipeline specification, Stage 2 / Full Scan always runs both
+        # browser feature extraction and sandbox detonation in parallel unless an
+        # explicit preliminary score threshold gates sandbox dispatch.
+        if settings.SANDBOX_PRELIMINARY_THRESHOLD == 0:
             from celery import chord
             from tasks.sandbox_analysis import sandbox_analysis_task
             from tasks.consistency import consistency_task

@@ -10,8 +10,6 @@ from celery.utils.log import get_task_logger
 
 from celery_worker import celery
 from config import settings
-from services.url_policy import hostname_matches
-from urllib.parse import urlparse
 
 from ai_engine.ocr import extract_text
 from ai_engine.vision import analyze_screenshot, score_screenshot_mobileclip
@@ -140,34 +138,26 @@ def browser_features_task(self, scan_id: str, dispatch_next: bool = True):
     if not dispatch_next:
         return {"scan_id": scan_id, "status": "browser_features_done"}
 
-    # ── Conditional Sandbox Dispatch ─────────────────────────────────────────
-    # Skip sandbox entirely for trusted/allowlisted domains — known-safe and
-    # the 45-second detonation is not worth it for them.
+    # ── Conditional Sandbox Dispatch (legacy serial path) ────────────────────
+    # Per v10 pipeline specification, Full/Stage-2 scans always detonate in
+    # sandbox unless an explicit SANDBOX_PRELIMINARY_THRESHOLD > 0 is configured.
     from tasks.sandbox_analysis import sandbox_analysis_task
     from tasks.consistency import consistency_task
 
-    hostname = urlparse(scan_url).hostname or ""
-    allowlisted = any(hostname_matches(hostname, d)
-                      for d in settings.TRUSTED_ALLOWLIST_DOMAINS)
-
-    if not allowlisted:
-        preliminary_score = 0
-        if dom_features.get("script_count", 0) > 10:
-            preliminary_score += 20
-        if dom_features.get("form_count", 0) > 0:
-            preliminary_score += 15
-        if dom_features.get("external_link_count", 0) > 20:
-            preliminary_score += 10
-        phishing_keywords = {"login", "password", "account", "verify", "secure", "update", "signin"}
-        if any(kw in (ocr_text or "").lower() for kw in phishing_keywords):
-            preliminary_score += 30
-    else:
-        preliminary_score = 0
-        logger.info("[%s] URL is allowlisted (%s), skipping sandbox detonation", scan_id, scan_url)
+    preliminary_score = 0
+    if dom_features.get("script_count", 0) > 10:
+        preliminary_score += 20
+    if dom_features.get("form_count", 0) > 0:
+        preliminary_score += 15
+    if dom_features.get("external_link_count", 0) > 20:
+        preliminary_score += 10
+    phishing_keywords = {"login", "password", "account", "verify", "secure", "update", "signin"}
+    if any(kw in (ocr_text or "").lower() for kw in phishing_keywords):
+        preliminary_score += 30
 
     threshold = getattr(settings, "SANDBOX_PRELIMINARY_THRESHOLD", 0)
 
-    if not allowlisted and (threshold == 0 or preliminary_score >= threshold):
+    if threshold == 0 or preliminary_score >= threshold:
         try:
             logger.info("[%s] Preliminary score %s >= %s — dispatching sandbox", scan_id, preliminary_score, threshold)
             sandbox_analysis_task.delay(scan_id)
@@ -175,13 +165,13 @@ def browser_features_task(self, scan_id: str, dispatch_next: bool = True):
             logger.exception("[%s] Failed to dispatch sandbox task", scan_id)
             _mark_status(scan_id, "browser_features_failed")
     else:
-        logger.info("[%s] Skipping sandbox (allowlisted=%s score=%s) — dispatching consistency directly", 
-                    scan_id, allowlisted, preliminary_score)
-        
-        # Write a dummy sandbox_metadata.json so downstream tasks don't crash
+        logger.info("[%s] Skipping sandbox (score=%s < threshold=%s) — dispatching consistency directly",
+                    scan_id, preliminary_score, threshold)
+
+        # Write a dummy sandbox_metadata.json so downstream tasks know sandbox was skipped
         dummy_meta = {
             "sandbox_available": False,
-            "error": "Skipped due to allowlist or low preliminary score",
+            "error": "Skipped due to low preliminary score",
             "dom_phash": None,
             "suspicious_eval": False,
             "suspicious_downloads": False,
@@ -189,7 +179,7 @@ def browser_features_task(self, scan_id: str, dispatch_next: bool = True):
         }
         with open(os.path.join(scan_dir, "sandbox_metadata.json"), "w") as f:
             json.dump(dummy_meta, f)
-            
+
         try:
             consistency_task.delay(scan_id)
         except Exception:

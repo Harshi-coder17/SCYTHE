@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -268,4 +269,39 @@ def test_secret_sync_redacts_mismatched_values(tmp_path, monkeypatch, capsys):
     assert root_secret not in captured.err and root_secret not in captured.out
     assert backend_secret not in captured.err and backend_secret not in captured.out
     assert "<redacted" in captured.err
+
+
+def test_bootstrap_mobileclip_encoder_verifies_and_rejects_tamper(tmp_path):
+    bootstrap = load("bootstrap_mobileclip_encoder")
+    ckpt_bytes = b"mobileclip-s0-fixture-weights"
+    init_bytes = b"__version__ = '1.0'\n"
+    contract = {
+        "encoder_ref": {
+            "checkpoint_relative_path": "checkpoints/mobileclip_s0.pt",
+            "checkpoint_sha256": hashlib.sha256(ckpt_bytes).hexdigest(),
+            "code_repository": "https://github.com/apple-aiml-research/ml-mobileclip",
+            "code_revision": "48faa0fea4b08d74188b3841771aca6ff2c92852",
+            "source": "https://huggingface.co/apple/MobileCLIP-S0",
+            "source_revision": "71aa3e13dda93115871afbd017336535ba29886c",
+        },
+        "vendor_source_sha256": {
+            "mobileclip/__init__.py": hashlib.sha256(init_bytes).hexdigest(),
+        },
+    }
+    target = tmp_path / "mobileclip-dataset"
+    (target / "checkpoints").mkdir(parents=True)
+    (target / "checkpoints" / "mobileclip_s0.pt").write_bytes(ckpt_bytes)
+    pkg = target / "vendor" / "ml-mobileclip" / "mobileclip"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_bytes(init_bytes)
+    contract_path = tmp_path / "visual_feature_contract.json"
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+
+    result = bootstrap.ensure_encoder(target, contract_path, verify_only=True)
+    assert result["status"] == "verified" and result["vendor_files"] == 1
+
+    (pkg / "__init__.py").write_bytes(b"tampered\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        bootstrap.ensure_encoder(target, contract_path, verify_only=True)
+
 

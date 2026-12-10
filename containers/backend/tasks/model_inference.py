@@ -3,6 +3,7 @@ from pathlib import Path
 import math
 import json
 import os
+import re
 import tempfile
 import time
 
@@ -22,15 +23,26 @@ def _get_bundle_dir():
     return settings.MODEL_RELEASE_BUNDLE_DIR
 
 
-def unavailable(reason):
-    return {"risk_score": None, "risk_level": "UNKNOWN", "probability": None,
-            "is_placeholder": True, "availability": "unavailable", "automatic_decision": False, "error_reason": reason}
+_VALID_DETAIL_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def unavailable(reason, component_detail=None, component_availability=None):
+    payload = {
+        "risk_score": None, "risk_level": "UNKNOWN", "probability": None,
+        "is_placeholder": True, "availability": "unavailable", "automatic_decision": False, "error_reason": reason,
+    }
+    if isinstance(component_detail, str) and _VALID_DETAIL_RE.fullmatch(component_detail):
+        payload["component_detail"] = component_detail
+    if isinstance(component_availability, dict):
+        payload["component_availability"] = component_availability
+    return payload
 
 
 def infer(features, image_path=None, path="quick_url"):
     started = time.monotonic()
     if not settings.MODEL_RELEASE_ENABLED:
         return unavailable("disabled")
+    results = None
     try:
         bundle_dir = _get_bundle_dir()
         root, _, contract, _, hashes = verify_release(bundle_dir,
@@ -47,36 +59,26 @@ def infer(features, image_path=None, path="quick_url"):
                                    Path(settings.MODEL_ENCODER_SOURCE_DIR))
         # Only explicitly observed collector values can enter enriched inputs.
         # Existing provider response blobs and feed memberships are not features.
-        scythe = extract_scythe_observations(features.get("scythe_observations", {}), contract,
-                                            features.get("capture_id"))
+        if path == "quick_url":
+            scythe = extract_scythe_observations({}, contract, None)
+            scan_signals = extract_scan_signals(None, None, None)
+        else:
+            scythe = extract_scythe_observations(features.get("scythe_observations", {}), contract,
+                                                features.get("capture_id"))
+            scan_signals = extract_scan_signals(features.get("browser_features"),
+                                                features.get("sandbox_features"),
+                                                features.get("consistency_report"))
+        components_evidence = {
+            **{f"{key}_probability": value.get("phishing_probability") for key, value in results.items()},
+            "visual_available": 0 if path == "quick_url" else int(results.get("visual", {}).get("status") == "observed"),
+        }
+        if path == "quick_url":
+            components_evidence["visual_probability"] = None
         evidence = {"component_results": results, "scythe": scythe,
-                    "scan_signals": extract_scan_signals(features.get("browser_features"),
-                                                        features.get("sandbox_features"),
-                                                        features.get("consistency_report")),
-                    "components": {**{f"{key}_probability": value.get("phishing_probability")
-                                      for key, value in results.items()},
-                                  "visual_available": int(results.get("visual", {}).get("status") == "observed")}}
+                    "scan_signals": scan_signals,
+                    "components": components_evidence}
         result = score_release(bundle_dir,
                                settings.MODEL_RELEASE_CHECKSUMS_SHA256, evidence, path)
-        # Quick-path degenerate constant fallback:
-        # If the quick_url fusion classifier outputs its known NaN-dominant constant leaf (~0.9717)
-        # because DOM/sandbox signals are absent at quick-scan time, fall back to the URL
-        # sub-classifier's verified probability from results['url'].
-        if (path == "quick_url"
-                and not result.get("is_placeholder", True)
-                and "url" in results
-                and results["url"].get("status") == "observed"):
-            url_prob = results["url"].get("phishing_probability")
-            fusion_prob = result.get("probability")
-            if (url_prob is not None
-                    and fusion_prob is not None
-                    and abs(fusion_prob - 0.9716853974421922) < 1e-4):
-                URL_ONLY_THRESHOLD = 0.5
-                severity = "HIGH" if url_prob >= URL_ONLY_THRESHOLD else "SAFE"
-                result["probability"] = url_prob
-                result["risk_score"] = round(url_prob * 100, 2)
-                result["risk_level"] = severity
-                result["classification_threshold"] = URL_ONLY_THRESHOLD
         result["component_availability"] = {name: value["status"] for name, value in results.items()}
         result["evidence_completeness"] = {
             namespace: {"observed": sum(value == 1 for name, value in evidence[namespace].items() if name.endswith("_available")),
@@ -87,7 +89,31 @@ def infer(features, image_path=None, path="quick_url"):
     except SoftTimeLimitExceeded:
         return unavailable("timeout")
     except ReleaseUnavailable as exc:
-        return unavailable(str(exc))
+        component_detail = None
+        component_availability = None
+        if isinstance(results, dict):
+            component_availability = {
+                name: value.get("status")
+                for name, value in results.items()
+                if isinstance(value, dict)
+            }
+            failed_details = [
+                value.get("component_detail")
+                for value in results.values()
+                if isinstance(value, dict)
+                and value.get("status") != "observed"
+                and isinstance(value.get("component_detail"), str)
+                and _VALID_DETAIL_RE.fullmatch(value["component_detail"])
+            ]
+            if "near_uniform_image" in failed_details:
+                component_detail = "near_uniform_image"
+            elif failed_details:
+                component_detail = failed_details[0]
+        return unavailable(
+            str(exc),
+            component_detail=component_detail,
+            component_availability=component_availability,
+        )
     except Exception:
         return unavailable("inference_failed")
 

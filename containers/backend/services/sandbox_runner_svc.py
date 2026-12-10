@@ -41,7 +41,7 @@ _UUID_RE = re.compile(
 
 SANDBOX_IMAGE = os.environ.get(
     "SANDBOX_IMAGE",
-    "scythe-sandbox@sha256:ea9c67357ec96e78ed984bdd96ede9bbf782aa17c66dfd65e16df5b1fedecfb4",
+    "scythe-sandbox@sha256:c048b100f0d21882385e809d11fca7ad7785934abc59ddceb6309da1722799d9",
 )
 SANDBOX_NETWORK = os.environ.get("SANDBOX_NETWORK", "scythe_sandbox_net")
 SHARED_VOLUME_NAME = os.environ.get("SHARED_SCANS_VOLUME", "scythe_shared_scans")

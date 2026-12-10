@@ -12,6 +12,7 @@ import re
 
 from config import settings
 from services.model_features.url_features import FEATURE_NAMES_V2
+from services.url_policy import _check_trusted_infrastructure, domain_from_url
 
 logger = logging.getLogger(__name__)
 
@@ -236,23 +237,37 @@ def run_risk_fusion(features):
     if not isinstance(url, str) or not url.strip():
         return unavailable("invalid_input")
     try:
-        job = model_inference_task.apply_async(args=[{"url": url.strip()}], queue="models", expires=10)
-        result = job.get(timeout=5)
+        timeout_sec = max(5, int(getattr(settings, "MODEL_INFERENCE_TIMEOUT_SEC", 20)))
+        job = model_inference_task.apply_async(
+            args=[{"url": url.strip()}],
+            queue="models",
+            expires=max(20, timeout_sec + 10),
+        )
+        result = job.get(timeout=timeout_sec)
         if not isinstance(result, dict) or not isinstance(result.get("is_placeholder"), bool):
             return unavailable("inference_failed")
         if result["is_placeholder"]:
             # Do not let a malformed worker response attach a confident severity
             # or probability to an unavailable result.
             reason = result.get("error_reason")
+            detail = result.get("component_detail")
             if (result.get("availability") != "unavailable"
                     or result.get("risk_level") != "UNKNOWN"
                     or result.get("risk_score") is not None
                     or result.get("probability") is not None
                     or result.get("automatic_decision") is not False
                     or not isinstance(reason, str) or not reason.isascii()
-                    or not reason.replace("_", "").isalnum() or len(reason) > 64):
+                    or not reason.replace("_", "").isalnum() or len(reason) > 64
+                    or (detail is not None and (
+                        not isinstance(detail, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", detail)
+                    ))):
                 return unavailable("invalid_worker_result")
-            return unavailable(reason)
+            comp_avail = result.get("component_availability")
+            return unavailable(
+                reason,
+                component_detail=detail,
+                component_availability=comp_avail if isinstance(comp_avail, dict) else None,
+            )
         probability = result.get("probability")
         score = result.get("risk_score")
         classification_threshold = result.get("classification_threshold")
@@ -316,8 +331,78 @@ class RiskFusionEngine:
         probability = 1.0 if malware_detected else result["probability"]
         is_placeholder = False if malware_detected else result["is_placeholder"]
 
+        ci_dict = merged_features["cyberintel"] if isinstance(merged_features["cyberintel"], dict) else {}
+        bf_dict = merged_features["browser_features"] if isinstance(merged_features["browser_features"], dict) else {}
+        sb_scans = sandbox_dict.get("scans") if isinstance(sandbox_dict.get("scans"), dict) else {}
+        initial_url = (
+            ci_dict.get("target")
+            or ci_dict.get("url")
+            or bf_dict.get("url")
+            or bf_dict.get("target")
+            or sb_scans.get("source_url")
+        )
+        cloaking_suspected = (
+            bool(consistency_report.get("cloaking_suspected"))
+            if isinstance(consistency_report, dict)
+            else False
+        )
+        if (
+            not malware_detected
+            and not cloaking_suspected
+            and not is_placeholder
+            and not ci_dict.get("iocs")
+            and isinstance(initial_url, str)
+            and initial_url.strip()
+        ):
+            observed_urls: list[str] = []
+            bf_dom = bf_dict.get("dom") if isinstance(bf_dict.get("dom"), dict) else {}
+            sb_pages = sandbox_dict.get("pages") if isinstance(sandbox_dict.get("pages"), dict) else {}
+            for candidate in (
+                bf_dict.get("final_url"),
+                bf_dom.get("final_url"),
+                sb_pages.get("final_url"),
+                sandbox_dict.get("final_url"),
+            ):
+                if isinstance(candidate, str) and candidate.strip():
+                    observed_urls.append(candidate.strip())
+            raw_redirects = sandbox_dict.get("redirects")
+            redirect_items = (
+                raw_redirects.get("rows", [])
+                if isinstance(raw_redirects, dict)
+                else raw_redirects
+            )
+            if isinstance(redirect_items, (list, tuple)):
+                for item in redirect_items:
+                    if isinstance(item, str) and item.strip():
+                        observed_urls.append(item.strip())
+                    elif isinstance(item, dict):
+                        for key in ("to_url", "redirect_url"):
+                            val = item.get(key)
+                            if isinstance(val, str) and val.strip():
+                                observed_urls.append(val.strip())
+                        chain = item.get("redirect_chain")
+                        if isinstance(chain, (list, tuple)):
+                            for hop in chain:
+                                if isinstance(hop, str) and hop.strip():
+                                    observed_urls.append(hop.strip())
+            urls_to_verify = list(dict.fromkeys([initial_url.strip(), *observed_urls]))
+            checks = [
+                _check_trusted_infrastructure(u, domain_from_url(u))
+                for u in urls_to_verify
+            ]
+            if checks and all(allowed for allowed, _ in checks):
+                trust_reason = checks[0][1]
+                risk_score = 0.0
+                severity = "SAFE"
+                probability = 0.0
+                is_placeholder = False
+                explanations.append(
+                    f"Trusted-domain backstop: {trust_reason} (sandbox, cloaking, and Stage-4 checks clean)."
+                )
+
         return {
-            **{key: result[key] for key in ("availability", "error_reason", "model_version", "contract_version",
+            **{key: result[key] for key in ("availability", "error_reason", "component_detail",
+                                            "model_version", "contract_version",
                                             "release_manifest_sha256", "model_sha256", "elapsed_ms",
                                             "component_availability", "evidence_completeness",
                                             "classification_threshold") if key in result},
@@ -342,6 +427,20 @@ class RiskFusionEngine:
             explanations.append(f"Consistency mismatches: {', '.join(mismatches)}.")
 
         if result.get("is_placeholder"):
+            detail = result.get("component_detail")
+            if detail == "near_uniform_image":
+                explanations.append(
+                    "Blank or near-uniform screenshot captured (insufficient visual contrast for classification); "
+                    "visual scoring failed closed."
+                )
+            elif detail == "incompatible_viewport":
+                explanations.append(
+                    "Captured screenshot viewport is too small for visual classification; visual scoring failed closed."
+                )
+            elif detail == "missing_screenshot":
+                explanations.append(
+                    "Screenshot artifact was missing for visual classification; visual scoring failed closed."
+                )
             explanations.append(
                 "Validated model verdict unavailable; no safe classification can be inferred."
             )
