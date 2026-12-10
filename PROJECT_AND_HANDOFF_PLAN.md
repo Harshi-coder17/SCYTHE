@@ -76,7 +76,10 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
   - **`quick_url` OOF**: threshold `0.6269`, Recall `0.9685` (Wilson-95 lower `0.9668 >= 0.80`), FPR `0.0086` (Wilson-95 upper `0.00998 <= 0.01`), `constraint_satisfied: true`.
   - **`deep_url` OOF**: threshold `0.8209`, ROC-AUC `0.9842`, PR-AUC `0.9413`, Recall `0.7047` (`241/342`), FPR `0.0096` (`15/1567`). *(Note: OOF recall on `mm_records` is `0.7047` partly because ~10–15 `label=1` multimodal captures redirected to benign root domains like `google.com`, `amazon.co.uk`, `vinted.fr`; true performance on the 7,082-row `holdout.jsonl` is what Step 1 below will measure!)*
 - Built & updated `scripts/qualify_v32_release.py` (merges all `29,047` blobs from both `models/releases/evidence/blobs` and `models/releases/candidate_fusion_v31/evidence/blobs`, pins `score_release_candidate.py` SHA-256 directly) and `scripts/model_release_evaluation.py` (handles PSL-promoted `chirurgiens-dentistes.fr`). `23 passed` in `test_model_release_evaluation.py` + `test_qualify_v32_release.py`.
-- **Where we stopped:** `score_release_candidate.py` inside `scythe-celery_model_worker` had written **`9,699 / 14,164` lines** (`7,082` `quick_url` + `2,617` `deep_url`) to `C:\Users\armaa\Desktop\Project details\training_v32\qual_preds\predictions.jsonl` before Docker Desktop / server restarted (`npipe:////./pipe/dockerDesktopLinuxEngine` is currently stopped). All 35 modified/new files are committed locally on `main` (`18e9333`, not pushed).
+- **Checkpoint 2 Result (`2026-12-10`):** Full `7,082`-row holdout scoring (`14,164` predictions, `1h22m06s` in `/tmp`) and `scripts/model_release_evaluation.py` (`release_evaluation.json`) completed:
+  - **`quick_url` (`passed: true`):** ROC-AUC `0.99976`, PR-AUC `0.99940`, Recall `98.88%` (`2027/2050`, Wilson-95 lower `0.9832 >= 0.80`), FPR `0.397%` (`20/5032`, Wilson-95 upper `0.0061 <= 0.01`), Coverage `100%`, warm p95 `51.19 ms`.
+  - **`deep_url` (`passed: false` ONLY on coverage):** ROC-AUC `0.99960`, PR-AUC `0.99922`, Recall `97.56%` (`2000/2050`, Wilson-95 lower `0.9680 >= 0.80`), FPR `0.060%` (`3/5032`, Wilson-95 upper `0.00175 <= 0.01`), warm p95 `694.13 ms`, **Coverage `99.86%` (`10` rows returned `candidate_input_unavailable`)**.
+- **Where we stopped:** All 35 modified/new files + handoff plan are committed locally on `main`. Production `.env` still points to `candidate_fusion_v31` until the `10` `candidate_input_unavailable` rows on `deep_url` are resolved and `model_release_evaluation.py` passes `100%` coverage.
 
 ---
 
@@ -91,12 +94,11 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
 
 ## 4. Exact Remaining Plan (What Is Left To Do)
 
-### Step 1 — Run Full Holdout Scoring Fast (~30 min instead of 4+ hours)
-**Why it was slow before:** `release_components.py:_load_encoder()` calls `verify_encoder()` on every `encode_image()`, which SHA-256-hashes the 45 MB MobileCLIP-S0 checkpoint on `/opt/scythe/mobileclip-dataset` over Windows VirtioFS (~2.0s per image!).
-**Fix:** Copy BOTH `qual_stage` AND `mobileclip-dataset` into container `/tmp` so all SHA-256 hashing runs in Linux RAM/overlayfs:
+### Step 1 — Diagnose & Fix the 10 `candidate_input_unavailable` Rows in `deep_url`, Then Re-Score
+**Why `deep_url` failed `model_release_evaluation.py`:** Quality, latency, Recall (`97.56%`), and FPR (`0.060%`, only 3 FPs!) all passed by huge margins — **only `coverage = 0.9986 < 1.0`** failed because 10 rows (`benign_azure_emirates_com`, `benign_azure_mcldns_org`, `benign_azure_online_fr`, `benign_azure_smartfren_com`, `benign_azure_trendyol_com`, `benign_azure_viamichelin_com`, `benign_cisa_averytx_gov`, `benign_cisa_glotwpnjpd_gov`, `phish_azure_dacha-sad-ogorod_ru`, `phish_azure_loclx_io`) raised an exception inside `score_release_candidate.py:score_one` (`candidate_input_unavailable`).
 1. Ensure Docker Desktop is running (`docker ps`).
-2. Delete the partial `C:\Users\armaa\Desktop\Project details\training_v32\qual_preds` directory (`score_release_candidate.py` refuses to overwrite an existing `--output-dir`).
-3. Run:
+2. Run a 5-second diagnostic on those 10 `sample_id`s inside `scythe-celery_model_worker` calling `score_one` directly (without the `except Exception` swallow) to see the exact exception (likely `near_uniform_image` or `scan_evidence` handling in `release_components.py` / `score_release_candidate.py`).
+3. Fix the exception handling (or re-pin `score_release_candidate.py` in `qual_stage/registration.json` if `score_release_candidate.py` changes), delete `training_v32/qual_preds`, and re-run scoring in `/tmp` (~25–35 min if `cp` + `7,082` x `0.7s`):
 ```powershell
 docker run --rm --entrypoint sh `
   -v "C:\Users\armaa\Desktop\Project details\SCYTHE:/workspace" `
@@ -111,20 +113,13 @@ docker run --rm --entrypoint sh `
 Run on the host:
 ```powershell
 cd "c:\Users\armaa\Desktop\Project details\SCYTHE"
+if (Test-Path "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval") { Remove-Item -Recurse -Force "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval" }
 .\.venv\Scripts\python.exe scripts/model_release_evaluation.py `
   --registration "C:\Users\armaa\Desktop\Project details\training_v32\qual_stage\registration.json" `
   --predictions "C:\Users\armaa\Desktop\Project details\training_v32\qual_preds\predictions.json" `
-  --output "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval" `
-  --export-evidence
+  --output-dir "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval"
 ```
-- **Required gates for BOTH `quick_url` and `deep_url`**:
-  - `"verified": true` and `"passed": true`
-  - Recall Wilson-95 lower `>= 0.80`
-  - FPR `<= 0.01`
-  - Warm p95 latency `<= 2000 ms` (`quick_url`) and `<= 15000 ms` (`deep_url`)
-  - `100%` coverage (no unavailable/timed-out predictions)
-- **If `deep_url` fails `Recall >= 0.80` on holdout** (because OOF selected `th=0.8209`):
-  - Do **NOT** tune on `holdout.jsonl`. Instead, in `scripts/train_fusion_v32.py`, clean the ~10–15 redirect-to-Tranco-root takedown `label=1` rows in `training_v32` (e.g., `google.com/`, `amazon.co.uk/`, `vinted.fr/`, `ethz.ch`, `twitter.com/safety/unsafe_link_warning`) or calibrate `url_probability` / `deep_url` OOF on `training_v32` so a lower valid OOF threshold (`~0.50–0.65`) is selected cleanly, re-run `train_fusion_v32.py` -> `qualify_v32_release.py` -> Step 1 -> Step 2.
+Confirm `"verified": true` and `"passed": true` for BOTH `quick_url` and `deep_url`.
 
 ### Step 3 — Package Official Release Bundle (`candidate_fusion_v32`)
 Once `qual_eval` passes:
