@@ -164,7 +164,15 @@ def score_one(runtime, row, path, base):
         raise ValueError("historical decision time outside captured/registered bounds")
     components = runtime["components"].score_components(runtime["root"], runtime["hashes"], contract["components_by_path"][path], row["canonical_url"], image_path, runtime["encoder_root"])
     for name, descriptor in contract["components_by_path"][path].items():
-        if components[name].get("status") != "observed" or components[name].get("artifact_hashes") != descriptor:
+        comp = components[name]
+        if (
+            name == "visual"
+            and contract.get("version") == "scythe_fusion_v2"
+            and comp.get("status") == "unavailable"
+            and comp.get("component_detail") == "near_uniform_image"
+        ):
+            continue
+        if comp.get("status") != "observed" or comp.get("artifact_hashes") != descriptor:
             raise ValueError("component unavailable")
     evidence = {"component_results": components,
                 "components": {**{f"{key}_probability": value.get("phishing_probability") for key, value in components.items()},

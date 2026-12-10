@@ -76,10 +76,10 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
   - **`quick_url` OOF**: threshold `0.6269`, Recall `0.9685` (Wilson-95 lower `0.9668 >= 0.80`), FPR `0.0086` (Wilson-95 upper `0.00998 <= 0.01`), `constraint_satisfied: true`.
   - **`deep_url` OOF**: threshold `0.8209`, ROC-AUC `0.9842`, PR-AUC `0.9413`, Recall `0.7047` (`241/342`), FPR `0.0096` (`15/1567`). *(Note: OOF recall on `mm_records` is `0.7047` partly because ~10–15 `label=1` multimodal captures redirected to benign root domains like `google.com`, `amazon.co.uk`, `vinted.fr`; true performance on the 7,082-row `holdout.jsonl` is what Step 1 below will measure!)*
 - Built & updated `scripts/qualify_v32_release.py` (merges all `29,047` blobs from both `models/releases/evidence/blobs` and `models/releases/candidate_fusion_v31/evidence/blobs`, pins `score_release_candidate.py` SHA-256 directly) and `scripts/model_release_evaluation.py` (handles PSL-promoted `chirurgiens-dentistes.fr`). `23 passed` in `test_model_release_evaluation.py` + `test_qualify_v32_release.py`.
-- **Checkpoint 2 Result (`2026-12-10`):** Full `7,082`-row holdout scoring (`14,164` predictions, `1h22m06s` in `/tmp`) and `scripts/model_release_evaluation.py` (`release_evaluation.json`) completed:
-  - **`quick_url` (`passed: true`):** ROC-AUC `0.99976`, PR-AUC `0.99940`, Recall `98.88%` (`2027/2050`, Wilson-95 lower `0.9832 >= 0.80`), FPR `0.397%` (`20/5032`, Wilson-95 upper `0.0061 <= 0.01`), Coverage `100%`, warm p95 `51.19 ms`.
-  - **`deep_url` (`passed: false` ONLY on coverage):** ROC-AUC `0.99960`, PR-AUC `0.99922`, Recall `97.56%` (`2000/2050`, Wilson-95 lower `0.9680 >= 0.80`), FPR `0.060%` (`3/5032`, Wilson-95 upper `0.00175 <= 0.01`), warm p95 `694.13 ms`, **Coverage `99.86%` (`10` rows returned `candidate_input_unavailable`)**.
-- **Where we stopped:** All 35 modified/new files + handoff plan are committed locally on `main`. Production `.env` still points to `candidate_fusion_v31` until the `10` `candidate_input_unavailable` rows on `deep_url` are resolved and `model_release_evaluation.py` passes `100%` coverage.
+- **Checkpoint 3 Result (`2026-12-10`, PASSED ALL GATES):** Fixed `scripts/score_release_candidate.py` so `deep_url` (`scythe_fusion_v2`) falls back to `visual_available = 0` when `visual.component_detail == "near_uniform_image"` (matching runtime `tasks/model_inference.py`, `8 passed` in `test_score_release_candidate.py`), re-scored all `14,164` holdout predictions (`1h7m46s` in `/tmp`), and passed `scripts/model_release_evaluation.py` (`"passed": true, "verified": true, "blockers": []`):
+  - **`quick_url` (`passed: true`):** ROC-AUC `0.99976`, PR-AUC `0.99940`, Recall `98.88%` (`2027/2050`, Wilson-95 lower `0.9832 >= 0.80`), FPR `0.397%` (`20/5032`, Wilson-95 upper `0.0061 <= 0.01`), Coverage `100%` (`0` unavailable), warm p95 `57.21 ms`.
+  - **`deep_url` (`passed: true`):** ROC-AUC `0.99960`, PR-AUC `0.99922`, Recall `97.66%` (`2002/2050`, Wilson-95 lower `0.9691 >= 0.80`), FPR `0.060%` (`3/5032`, Wilson-95 upper `0.00175 <= 0.01`), Coverage `100%` (`0` unavailable), warm p95 `614.76 ms`.
+- **Where we stopped:** `candidate_fusion_v32` is **100% qualified** (`qual_eval/release_evaluation.json`), ready for packaging (`Step 3`), Docker activation (`Step 4`), and final verification (`Step 5`). Production `.env` still points to `candidate_fusion_v31` until Step 4.
 
 ---
 
@@ -94,32 +94,8 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
 
 ## 4. Exact Remaining Plan (What Is Left To Do)
 
-### Step 1 — Diagnose & Fix the 10 `candidate_input_unavailable` Rows in `deep_url`, Then Re-Score
-**Why `deep_url` failed `model_release_evaluation.py`:** Quality, latency, Recall (`97.56%`), and FPR (`0.060%`, only 3 FPs!) all passed by huge margins — **only `coverage = 0.9986 < 1.0`** failed because 10 rows (`benign_azure_emirates_com`, `benign_azure_mcldns_org`, `benign_azure_online_fr`, `benign_azure_smartfren_com`, `benign_azure_trendyol_com`, `benign_azure_viamichelin_com`, `benign_cisa_averytx_gov`, `benign_cisa_glotwpnjpd_gov`, `phish_azure_dacha-sad-ogorod_ru`, `phish_azure_loclx_io`) raised an exception inside `score_release_candidate.py:score_one` (`candidate_input_unavailable`).
-1. Ensure Docker Desktop is running (`docker ps`).
-2. Run a 5-second diagnostic on those 10 `sample_id`s inside `scythe-celery_model_worker` calling `score_one` directly (without the `except Exception` swallow) to see the exact exception (likely `near_uniform_image` or `scan_evidence` handling in `release_components.py` / `score_release_candidate.py`).
-3. Fix the exception handling (or re-pin `score_release_candidate.py` in `qual_stage/registration.json` if `score_release_candidate.py` changes), delete `training_v32/qual_preds`, and re-run scoring in `/tmp` (~25–35 min if `cp` + `7,082` x `0.7s`):
-```powershell
-docker run --rm --entrypoint sh `
-  -v "C:\Users\armaa\Desktop\Project details\SCYTHE:/workspace" `
-  -v "C:\Users\armaa\Desktop\Project details\training_v32:/training_v32" `
-  -v "C:\Users\armaa\Desktop\Project details\mobileclip-dataset:/opt/scythe/mobileclip-dataset:ro" `
-  -e PYTHONPATH=/workspace/containers/backend `
-  scythe-celery_model_worker -c `
-  "rm -rf /training_v32/qual_preds && cp -a /training_v32/qual_stage /tmp/qual_stage && cp -a /opt/scythe/mobileclip-dataset /tmp/mobileclip-dataset && python /workspace/scripts/score_release_candidate.py --registration /tmp/qual_stage/registration.json --candidate-dir /training_v32/candidate_v32 --candidate-checksums-sha256 d6262296c861d0719aa1330db66069df64506ac0b34a1d998d4f1a1e1e6e2641 --encoder-source-dir /tmp/mobileclip-dataset --output-dir /training_v32/qual_preds --training-warmup /tmp/qual_stage/warmup/warmup_manifest.json"
-```
-
-### Step 2 — Evaluate Holdout Metrics (`model_release_evaluation.py`)
-Run on the host:
-```powershell
-cd "c:\Users\armaa\Desktop\Project details\SCYTHE"
-if (Test-Path "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval") { Remove-Item -Recurse -Force "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval" }
-.\.venv\Scripts\python.exe scripts/model_release_evaluation.py `
-  --registration "C:\Users\armaa\Desktop\Project details\training_v32\qual_stage\registration.json" `
-  --predictions "C:\Users\armaa\Desktop\Project details\training_v32\qual_preds\predictions.json" `
-  --output-dir "C:\Users\armaa\Desktop\Project details\training_v32\qual_eval"
-```
-Confirm `"verified": true` and `"passed": true` for BOTH `quick_url` and `deep_url`.
+### Step 1 & Step 2 — Holdout Scoring & Evaluation Gate (DONE)
+- Completed in Checkpoint 3 (`"passed": true, "verified": true, "blockers": []`). Next step is packaging (`Step 3`).
 
 ### Step 3 — Package Official Release Bundle (`candidate_fusion_v32`)
 Once `qual_eval` passes:
