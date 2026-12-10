@@ -13,14 +13,20 @@
 ### Core Service & Container Topology (`docker-compose.yml`)
 The production/local stack runs 12 Docker services behind an Nginx TLS reverse proxy (`https://localhost:8443`):
 1. **`nginx` (`scythe_nginx`)**: TLS termination on port `8443`, hardened headers/CSP (`containers/nginx/nginx.conf`).
-2. **`backend` (`scythe_backend`)**: FastAPI/Uvicorn REST API (`http://127.0.0.1:8000` internally) handling scan submission, URL policy checks, results aggregation, and auth.
-3. **`celery_worker` (`scythe_celery_worker`)**: Async task orchestration for Stage 1–3 enrichment, RDAP/DNS/cyberintel lookups, and Playwright sandbox coordination.
-4. **`celery_model_worker` (`scythe_celery_model_worker`)**: Dedicated ML inference worker (PyTorch + MobileCLIP-S0 + LightGBM) loading the active signed model bundle from `/opt/scythe/bundle` (Docker volume `scythe_bundle_v26`) or `/opt/scythe/release` (`MODEL_RELEASE_HOST_DIR`).
-5. **`celery_beat` (`scythe_celery_beat`)**: Scheduled threat-feed ingestion and housekeeping.
+2. **`backend` (`scythe_backend`)**: FastAPI/Uvicorn REST API (`http://127.0.0.1:8000` internally) handling URL/file/email scan submission, URL policy checks, WebSockets (`containers/backend/websocket/`), RBAC/JWT auth (`containers/backend/auth/`: `jwt.py`, `dependencies.py`, `routes.py`, `security.py`), and results aggregation.
+3. **`celery_worker` (`scythe_celery_worker`)**: Async task orchestration for Stage 1–3 enrichment, RDAP/DNS/cyberintel lookups, email investigation tasks, and Playwright sandbox coordination.
+4. **`celery_model_worker` (`scythe_celery_model_worker`)**: Dedicated ML inference worker (PyTorch + MobileCLIP-S0 + LightGBM) loading the active signed model bundle from `/opt/scythe/bundle` (Docker volume `scythe_bundle_v26`) or `/opt/scythe/release` (`MODEL_RELEASE_HOST_DIR`). A companion `Dockerfile.shadow` + `tasks/shadow_model_scoring.py` supports shadow-model evaluation.
+5. **`celery_beat` (`scythe_celery_beat`)**: Scheduled threat-feed ingestion, DB backups (`tasks/db_backup.py`, `services/backup_crypto.py`), and file cleanup.
 6. **`sandbox_runner` (`scythe_sandbox_runner`)**: Isolated Playwright/Chromium headless browser capture service running inside a network-isolated namespace (`scythe_sandbox_net_holder`) via `docker_proxy_net` (`scythe_socket_proxy`). Synchronized with `containers/backend/services/sandbox_runner_svc.py` (verified by `scripts/check_sandbox_sync.py`).
-7. **`postgres` (`scythe_postgres`)**: Persistent scan history, submissions, and verdict storage.
+7. **`postgres` (`scythe_postgres`)**: Persistent scan history, submissions, Alembic migrations (`containers/backend/alembic/`), and verdict storage.
 8. **`redis` (`scythe_redis`) & `redis_security` (`scythe_redis_security`)**: Celery broker/result backend and rate-limit/security state.
 9. **`clamav` (`scythe_clamav`)**: File/payload antivirus scanning.
+
+### Additional Repository Subsystems
+- **`chrome-extension/`**: Browser extension client integrating quick/deep scan triggers and live verdict badges (`scripts/test_extension_browser.py`).
+- **`dashboard/`**: Frontend web UI for scan submissions, threat-intel dashboards, email investigations, and history (`scripts/test_frontend_ui.py`, `scripts/frontend_workflow_smoke.py`).
+- **Email Investigation Pipeline**: `containers/backend/email_engine/` (`collector.py`, `parser.py`, `poller.py`, `attachment_handler.py`, `url_extraction.py`), `api/email_routes.py`, `consistency_engine/email_consistency_engine.py`, and `tasks/email_*.py` (header, content, attachment, URL, and consistency analysis).
+- **AI & File/Content Engines**: `containers/backend/ai_engine/` (`dom_extractor.py`, `malware_detector.py`, `ocr.py`, `phishing_nlp.py`, `vision.py`) and `services/malware_scanner.py`.
 
 ### Detection Pipeline (Stages 1–4)
 - **URL Policy & Trusted Infrastructure (`containers/backend/services/url_policy.py`)**:
@@ -52,8 +58,9 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
 - Verified all Azure VMs (`scythe-harvester-vm`, `scythe-harvester-vm-2`) are `VM deallocated` and all temporary `scythe-tmp-w-*` resource groups are deleted.
 
 ### B. Minimal/Blank Page Calibration, Paint Settle & Security Hardening (DONE)
-- Updated `containers/sandbox/backend/passive_capture.py` and `phishing_sandbox_scan.py` with SwiftShader GL flags and `_wait_for_paint_and_hydration`.
-- Added `near_uniform_image` fail-closed handling and `scythe_observations` live integration in `cyberintel/runner.py`, `risk_fusion.py`, `tasks/risk_fusion.py`, `tasks/model_inference.py`, and `services/release_components.py`.
+- Updated `containers/sandbox/backend/passive_capture.py` and `phishing_sandbox_scan.py` with SwiftShader GL flags and `_wait_for_paint_and_hydration` (with unit tests in `containers/sandbox/tests/test_paint_settle_and_flags.py`).
+- Added `near_uniform_image` fail-closed handling and `scythe_observations` live integration in `cyberintel/runner.py`, `risk_fusion.py`, `tasks/risk_fusion.py`, `tasks/model_inference.py` (also removed the legacy `0.9717` workaround), `services/release_components.py`, `services/quickscan.py`, `consistency_engine/consistency_engine.py`, `tasks/browser_features.py`, and `containers/nginx/nginx.conf`.
+- Added `scripts/bootstrap_mobileclip_encoder.py` for pinned MobileCLIP-S0 encoder verification/bootstrapping.
 - Implemented Option 2B Stage-4 Trusted-Domain Backstop in `risk_fusion.py` + `url_policy.py`.
 - **Security / CodeRabbit Triage (`/coderabbit-secure`)**:
   - Queried CodeRabbit hosted MCP (`armaan-1207/SCYTHE`, repo ID `1309685489`): `0` remote scans, `0` findings, `0` PRs, Deep Scan prepaid credits `unavailable`.
@@ -69,11 +76,20 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
   - **`quick_url` OOF**: threshold `0.6269`, Recall `0.9685` (Wilson-95 lower `0.9668 >= 0.80`), FPR `0.0086` (Wilson-95 upper `0.00998 <= 0.01`), `constraint_satisfied: true`.
   - **`deep_url` OOF**: threshold `0.8209`, ROC-AUC `0.9842`, PR-AUC `0.9413`, Recall `0.7047` (`241/342`), FPR `0.0096` (`15/1567`). *(Note: OOF recall on `mm_records` is `0.7047` partly because ~10–15 `label=1` multimodal captures redirected to benign root domains like `google.com`, `amazon.co.uk`, `vinted.fr`; true performance on the 7,082-row `holdout.jsonl` is what Step 1 below will measure!)*
 - Built & updated `scripts/qualify_v32_release.py` (merges all `29,047` blobs from both `models/releases/evidence/blobs` and `models/releases/candidate_fusion_v31/evidence/blobs`, pins `score_release_candidate.py` SHA-256 directly) and `scripts/model_release_evaluation.py` (handles PSL-promoted `chirurgiens-dentistes.fr`). `23 passed` in `test_model_release_evaluation.py` + `test_qualify_v32_release.py`.
-- **Where we stopped:** `score_release_candidate.py` inside `scythe-celery_model_worker` had written **`9,699 / 14,164` lines** (`7,082` `quick_url` + `2,617` `deep_url`) to `C:\Users\armaa\Desktop\Project details\training_v32\qual_preds\predictions.jsonl` before Docker Desktop / server restarted.
+- **Where we stopped:** `score_release_candidate.py` inside `scythe-celery_model_worker` had written **`9,699 / 14,164` lines** (`7,082` `quick_url` + `2,617` `deep_url`) to `C:\Users\armaa\Desktop\Project details\training_v32\qual_preds\predictions.jsonl` before Docker Desktop / server restarted (`npipe:////./pipe/dockerDesktopLinuxEngine` is currently stopped). All 35 modified/new files are committed locally on `main` (`18e9333`, not pushed).
 
 ---
 
-## 3. Exact Remaining Plan (What Is Left To Do)
+## 3. Critical Technical Risks & Operational Traps
+
+1. **Docker Desktop Must Be Running**: The Linux engine pipe (`npipe:////./pipe/dockerDesktopLinuxEngine`) was stopped at handoff time. Start Docker Desktop and verify `docker ps` before Step 1.
+2. **`verify_encoder()` VirtioFS Bottleneck**: `release_components.py:_load_encoder()` calls `verify_encoder()` on every `encode_image()`, SHA-256-hashing the 45 MB MobileCLIP-S0 checkpoint on `/opt/scythe/mobileclip-dataset` over Windows VirtioFS (`~2.0s` per image -> `4.5+ hours` for `7,082` rows). Copying both `qual_stage` and `/opt/scythe/mobileclip-dataset` into container `/tmp` cuts this to `~30 min`.
+3. **`deep_url` Recall Risk (`th=0.8209` -> OOF Recall `0.7047`)**: On `training_v32` (`1,909` multimodal rows), `deep_url` OOF recall is below `0.80` because ~10–15 `label=1` captures redirected to benign root/takedown pages (`google.com/`, `amazon.co.uk/`, `vinted.fr/`, `ethz.ch`, `twitter.com/safety/unsafe_link_warning`, `tinyurl.com/app/nospam/`) and ~15 legitimate OAuth/login/query URLs scored `0.99+` in `url_classifier`. Run holdout scoring as-is first (Step 1–2); only if holdout `deep_url` recall fails `>= 0.80`, clean those redirect-to-Tranco-root takedown rows from `training_v32` and retrain.
+4. **`scythe_bundle_v26` Docker Volume Precedence**: `model_inference.py:_get_bundle_dir()` prefers `/opt/scythe/bundle` (`scythe_bundle_v26`) over `/opt/scythe/release` (`MODEL_RELEASE_HOST_DIR`). Both `.env` and `scythe_bundle_v26` must be updated in Step 4.
+
+---
+
+## 4. Exact Remaining Plan (What Is Left To Do)
 
 ### Step 1 — Run Full Holdout Scoring Fast (~30 min instead of 4+ hours)
 **Why it was slow before:** `release_components.py:_load_encoder()` calls `verify_encoder()` on every `encode_image()`, which SHA-256-hashes the 45 MB MobileCLIP-S0 checkpoint on `/opt/scythe/mobileclip-dataset` over Windows VirtioFS (~2.0s per image!).
