@@ -9,7 +9,7 @@ COPY requirements.txt requirements.shadow.txt ./
 # An isolated venv lets pip see and remove replaced base distributions. Two
 # --prefix installs otherwise leave both sklearn/joblib dist-info versions.
 RUN python -m venv /opt/inference \
-    && /opt/inference/bin/python -m pip install --no-cache-dir -r requirements.txt \
+    && /opt/inference/bin/python -m pip install --no-cache-dir --require-hashes -r requirements.txt \
     && /opt/inference/bin/python -m pip install --no-cache-dir -r requirements.shadow.txt \
     && /opt/inference/bin/python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
     && /opt/inference/bin/python -m pip check \

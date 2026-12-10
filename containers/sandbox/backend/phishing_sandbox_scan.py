@@ -122,6 +122,7 @@ import random
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -237,7 +238,10 @@ DECOY_PASSWORD = "Sandbox-Probe-NOT-A-REAL-Credential-1!"
 # as an actual payload-delivery vector. Cap per-file size and quarantine
 # anything kept, instead of leaving Playwright's temp download files to
 # accumulate indefinitely.
-MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB per file
+MAX_CUMULATIVE_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25MB cumulative cap inside 64MB /tmp tmpfs
+MAX_DOM_HTML_BYTES = 10 * 1024 * 1024  # 10MB cap for page.content() serialization
+MAX_INLINE_SCRIPT_CHARS = 1024 * 1024  # 1MB cap for inline script analysis
 DOWNLOAD_QUARANTINE_DIR = os.path.join(tempfile.gettempdir(), "sandbox_downloads")
 
 
@@ -699,7 +703,7 @@ DOM_SNAPSHOT_SCRIPT = """
     .map(el => (el.getAttribute('type') || 'text').toLowerCase());
 
   const scripts = qsa('script');
-  const inlineScriptText = scripts.filter(s => !s.src).map(s => s.textContent).join('\\n');
+  const inlineScriptText = scripts.filter(s => !s.src).map(s => s.textContent).join('\\n').slice(0, 1048576);
   const externalScriptSrcs = scripts.filter(s => s.src).map(s => s.src);
   const externalScriptsOffDomain = externalScriptSrcs.filter(src => {
     try { return new URL(src, origin).origin !== origin; }
@@ -712,6 +716,44 @@ DOM_SNAPSHOT_SCRIPT = """
   const hasMetaRefresh = qsa('meta[http-equiv]').some(
     m => (m.getAttribute('http-equiv') || '').toLowerCase() === 'refresh'
   );
+
+  // -- BitB (Browser-in-the-Browser) Heuristic --
+  const potentialModals = qsa('div, iframe, section, dialog').filter(el => {
+    try {
+      const style = window.getComputedStyle(el);
+      const isFixedOrAbs = style.position === 'fixed' || style.position === 'absolute';
+      const zIndex = parseInt(style.zIndex, 10) || 0;
+      return isFixedOrAbs && zIndex > 1000 && el.offsetWidth > 320 && el.offsetHeight > 250;
+    } catch(e) { return false; }
+  });
+
+  let bitbDetected = false;
+  let bitbDetails = null;
+  for (const modal of potentialModals) {
+    const hasCreds = modal.querySelectorAll('input[type="password"], input[type="email"], input[autocomplete*="password"]').length > 0;
+    const modalText = (modal.innerText || '').toLowerCase();
+    const hasFakeBar = /https?:\/\//i.test(modalText) ||
+                       modal.querySelector('[class*="address"], [class*="url-bar"], [class*="fake-bar"], [class*="browser-bar"], [class*="window-title"]');
+    const hasWindowControls = modal.querySelector('[class*="close"], [class*="minimize"], [class*="maximize"], [class*="window-control"]');
+    if (hasCreds && (hasFakeBar || hasWindowControls)) {
+      bitbDetected = true;
+      bitbDetails = "Simulated browser window with credential input detected inside DOM overlay";
+      break;
+    }
+  }
+
+  // -- Captcha & Cloudflare Turnstile Cloaking Shield Heuristic --
+  const hasTurnstile = !!(
+    document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"], div#turnstile-wrapper, script[src*="challenges.cloudflare.com/turnstile"]')
+  );
+  const hasRecaptcha = !!(
+    document.querySelector('.g-recaptcha, iframe[src*="google.com/recaptcha"], iframe[src*="recaptcha.net"]')
+  );
+  const hasHCaptcha = !!(
+    document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')
+  );
+  const captchaDetected = hasTurnstile || hasRecaptcha || hasHCaptcha;
+  const captchaType = hasTurnstile ? "cloudflare_turnstile" : (hasRecaptcha ? "recaptcha" : (hasHCaptcha ? "hcaptcha" : null));
 
   return {
     page_title: document.title || "",
@@ -737,6 +779,10 @@ DOM_SNAPSHOT_SCRIPT = """
     inline_script_text: inlineScriptText,
 
     counters: window.__scanCounters || {},
+    bitb_detected: bitbDetected,
+    bitb_details: bitbDetails,
+    captcha_cloaking_detected: captchaDetected,
+    captcha_type: captchaType,
   };
 }
 """
@@ -745,6 +791,81 @@ DOM_SNAPSHOT_SCRIPT = """
 # ---------------------------------------------------------------------------
 # Main scan
 # ---------------------------------------------------------------------------
+
+
+async def _wait_for_paint_and_hydration(page, max_ms: int = 2500) -> None:
+    """Wait up to max_ms for fonts, initial paint (2x rAF), and SPA hydration."""
+    deadline = time.monotonic() + (max_ms / 1000.0)
+
+    async def _settle() -> None:
+        remaining_ms = max(50, int((deadline - time.monotonic()) * 1000))
+        await page.evaluate(
+            """async (timeoutMs) => {
+                const deadlineMs = Date.now() + timeoutMs;
+                const raceTimeout = (promise, ms) => Promise.race([
+                    promise.catch(() => undefined),
+                    new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))),
+                ]);
+                if (document.fonts && document.fonts.ready) {
+                    await raceTimeout(document.fonts.ready, deadlineMs - Date.now());
+                }
+                await raceTimeout(
+                    new Promise((resolve) => {
+                        if (typeof requestAnimationFrame === "function") {
+                            requestAnimationFrame(() => requestAnimationFrame(resolve));
+                        } else {
+                            setTimeout(resolve, 16);
+                        }
+                    }),
+                    Math.min(250, Math.max(0, deadlineMs - Date.now()))
+                );
+            }""",
+            remaining_ms,
+        )
+
+        waited = False
+        while time.monotonic() < deadline:
+            state = await page.evaluate(
+                """() => {
+                    const ready = document.readyState === "complete";
+                    const roots = Array.from(document.querySelectorAll("#root, #app, #__next"));
+                    const hasEmptyRoot = roots.some(
+                        (el) => el.childElementCount === 0 && (el.textContent || "").trim().length === 0
+                    );
+                    return { ready, hasEmptyRoot };
+                }"""
+            )
+            if state.get("ready") and not state.get("hasEmptyRoot"):
+                break
+            slice_sec = min(0.15, deadline - time.monotonic())
+            if slice_sec <= 0:
+                break
+            waited = True
+            await asyncio.sleep(slice_sec)
+
+        if waited and time.monotonic() < deadline:
+            final_ms = max(16, int((deadline - time.monotonic()) * 1000))
+            await page.evaluate(
+                """async (timeoutMs) => {
+                    await Promise.race([
+                        new Promise((resolve) => {
+                            if (typeof requestAnimationFrame === "function") {
+                                requestAnimationFrame(() => resolve());
+                            } else {
+                                setTimeout(resolve, 16);
+                            }
+                        }),
+                        new Promise((resolve) => setTimeout(resolve, Math.min(200, Math.max(0, timeoutMs)))),
+                    ]);
+                }""",
+                final_ms,
+            )
+
+    try:
+        await asyncio.wait_for(_settle(), timeout=max_ms / 1000.0)
+    except (asyncio.TimeoutError, Exception):
+        pass
+
 
 async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     challenge_wait_seconds=10, proxy=None,
@@ -870,11 +991,15 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     "--disable-quic",
                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                     "--disable-features=QUIC,HttpsFirstBalancedModeAutoEnable,WebRtcHideLocalIpsWithMdns",
+                    "--use-gl=angle",
+                    "--use-angle=swiftshader",
+                    "--enable-unsafe-swiftshader",
                 ],
             )
         context_kwargs = {
             "viewport": {"width": viewport[0], "height": viewport[1]},
             "accept_downloads": True,
+            "service_workers": "block",
         }
         if proxy:
             # Caller explicitly wants a specific upstream (e.g. a
@@ -989,7 +1114,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     await simulate_human_behavior(page)
                     mark("human-behavior simulation done")
 
-                await page.wait_for_timeout(1000)
+                await _wait_for_paint_and_hydration(page, max_ms=2500)
 
                 scan_end_time = now_iso() if main_response is not None else None
 
@@ -1041,7 +1166,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     try:
                         dom = await page.evaluate(DOM_SNAPSHOT_SCRIPT)
                         counters = dom.pop("counters", {})
-                        inline_script_text = dom.pop("inline_script_text", "")
+                        inline_script_text = (dom.pop("inline_script_text", "") or "")[:MAX_INLINE_SCRIPT_CHARS]
                         has_meta_refresh = dom.pop("has_meta_refresh", False)
                         dom.pop("script_count", None)  # denominator only, not stored
                         mark("DOM snapshot captured")
@@ -1049,7 +1174,12 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                             # Keep the actual serialized DOM separate from the
                             # numeric dom_content telemetry object. Consumers
                             # use this for browser-vs-sandbox comparison.
-                            dom_html = await page.content()
+                            raw_dom_html = await page.content()
+                            if raw_dom_html and len(raw_dom_html.encode("utf-8", errors="replace")) > MAX_DOM_HTML_BYTES:
+                                logger.warning("[%s] Truncating captured DOM HTML above %d bytes", scan_id, MAX_DOM_HTML_BYTES)
+                                dom_html = raw_dom_html.encode("utf-8", errors="replace")[:MAX_DOM_HTML_BYTES].decode("utf-8", errors="ignore")
+                            else:
+                                dom_html = raw_dom_html
                         except Exception as e:
                             logger.debug("page.content unavailable: %s", e)
                         if main_response is None:
@@ -1207,24 +1337,17 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                     })
 
                 downloads_rows = []
+                cumulative_download_bytes = 0
                 for d in downloads:
                     size = None
                     quarantined_path = None
                     try:
-                        # Defensive: Path() wrap around d.path()'s result.
-                        # Playwright's async API is typed to return
-                        # Optional[pathlib.Path] here at the version pinned
-                        # in docker/requirements.txt, so this is a no-op
-                        # today (Path(existing_path_obj) is idempotent) --
-                        # it's just cheap insurance against a future
-                        # Playwright version changing that return type to a
-                        # plain str, which would otherwise make .stat() /
-                        # .unlink() below raise AttributeError.
                         raw_path = await d.path()
                         tmp_path = Path(raw_path) if raw_path else None
                         if tmp_path:
                             size = tmp_path.stat().st_size
-                            if size <= MAX_DOWNLOAD_BYTES:
+                            if size <= MAX_DOWNLOAD_BYTES and (cumulative_download_bytes + size) <= MAX_CUMULATIVE_DOWNLOAD_BYTES:
+                                cumulative_download_bytes += size
                                 os.makedirs(DOWNLOAD_QUARANTINE_DIR, exist_ok=True)
                                 safe_name = os.path.basename(getattr(d, "suggested_filename", "") or "download")[:128]
                                 quarantined_path = os.path.join(
@@ -1233,8 +1356,7 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
                                 )
                                 shutil.move(str(tmp_path), quarantined_path)
                             else:
-                                # Over the cap: keep the recorded size as a signal,
-                                # but don't let a malicious page fill the disk.
+                                # Over per-file or cumulative cap: record size but prevent /tmp exhaustion.
                                 tmp_path.unlink(missing_ok=True)
                                 mark(f"download over size cap discarded ({size} bytes)")
                     except Exception as e:
@@ -1443,11 +1565,15 @@ async def scan_url(url, timeout_ms=45000, viewport=(1366, 768), request_id=None,
             # HEURISTIC: feeds the orchestrator's "unresolved interactivity"
             # modifier (doc suggestion #5) — true only if a challenge was
             # seen AND nobody/nothing cleared it within the wait window.
-            "unresolved_interactivity": challenge_detected and not challenge_resolved,
+            "unresolved_interactivity": bool((challenge_detected and not challenge_resolved) or dom.get("captcha_cloaking_detected", False)),
             # Not part of the original 9-table schema — additive field.
             # {"brand": str, "similarity": float} or None. See brand_phash.py;
             # None whenever no reference_hashes.json is configured.
             "brand_impersonation_match": brand_match,
+            "bitb_detected": bool(dom.get("bitb_detected", False)),
+            "bitb_details": dom.get("bitb_details"),
+            "captcha_cloaking_detected": bool(dom.get("captcha_cloaking_detected", False)),
+            "captcha_type": dom.get("captcha_type"),
         },
         # Table names in the real schema: evasion_techniques and
         # security_headers, not the earlier shorthand names.
@@ -1571,7 +1697,12 @@ async def check_cloaking(browser, url, viewport, allow_private_targets=False, eg
         # leak: an exception on either navigation skipped the
         # corresponding close() with no cleanup path at all.
         try:
-            normal_ctx = await browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, **proxy_kwarg)
+            normal_ctx = await browser.new_context(
+                viewport={"width": viewport[0], "height": viewport[1]},
+                accept_downloads=False,
+                service_workers="block",
+                **proxy_kwarg,
+            )
             await normal_ctx.route("**/*", _ssrf_guard_route)
             normal_page = await normal_ctx.new_page()
             await normal_page.goto(url, wait_until="load", timeout=20000)
@@ -1581,9 +1712,13 @@ async def check_cloaking(browser, url, viewport, allow_private_targets=False, eg
                 await normal_ctx.close()
 
         try:
-            bot_ctx = await browser.new_context(user_agent=USER_AGENT_BOT,
-                                                 viewport={"width": viewport[0], "height": viewport[1]},
-                                                 **proxy_kwarg)
+            bot_ctx = await browser.new_context(
+                user_agent=USER_AGENT_BOT,
+                viewport={"width": viewport[0], "height": viewport[1]},
+                accept_downloads=False,
+                service_workers="block",
+                **proxy_kwarg,
+            )
             await bot_ctx.route("**/*", _ssrf_guard_route)
             bot_page = await bot_ctx.new_page()
             await bot_page.goto(url, wait_until="load", timeout=20000)
@@ -1650,7 +1785,7 @@ def _atomic_write_json(path, data):
             json.dump(data, f, indent=2, default=str)
         os.replace(tmp_path, path)
         try:
-            os.chmod(path, 0o664)  # nosec B103
+            os.chmod(path, 0o660)  # nosec B103
         except OSError:
             pass
     except Exception:
@@ -1726,7 +1861,7 @@ def main():
                 dst = os.path.join(args.output_dir, f"scan_{scan_id}{suffix}")
                 shutil.move(src, dst)
                 try:
-                    os.chmod(dst, 0o664)  # nosec B103
+                    os.chmod(dst, 0o660)  # nosec B103
                 except OSError:
                     pass
                 result["screenshots"][key] = dst
@@ -1740,7 +1875,7 @@ def main():
                 dst = os.path.join(quarantine_dst_dir, os.path.basename(qpath))
                 shutil.move(qpath, dst)
                 try:
-                    os.chmod(dst, 0o664)  # nosec B103
+                    os.chmod(dst, 0o660)  # nosec B103
                 except OSError:
                     pass
                 drow["quarantined_path"] = dst
@@ -1751,14 +1886,44 @@ def main():
         recorder.total = result.pop("network_har_total", 0)
         recorder.write(os.path.join(args.output_dir, "network.har"))
 
+        # Persist sandbox.html DOM snapshot directly to output dir for ConsistencyEngine
+        dom_source = result.get("dom", {}).get("page_source")
+        if dom_source:
+            sandbox_html_path = os.path.join(args.output_dir, "sandbox.html")
+            try:
+                with open(sandbox_html_path, "w", encoding="utf-8", errors="replace") as f:
+                    f.write(dom_source)
+                try:
+                    os.chmod(sandbox_html_path, 0o660)  # nosec B103
+                except OSError:
+                    pass
+                print(f"Wrote DOM snapshot to {sandbox_html_path}")
+            except Exception as e:
+                logger.warning("Failed to persist sandbox.html: %s", e)
+
         json_path = os.path.join(args.output_dir, f"scan_{scan_id}.json")
         _atomic_write_json(json_path, result)
         print(f"Wrote result to {json_path}")
-    elif args.out:
-        _atomic_write_json(args.out, result)
-        print(f"Wrote result to {args.out}")
     else:
-        print(json.dumps(result, indent=2, default=str))
+        for key in ("homepage_screenshot_path", "fullpage_screenshot_path"):
+            src = result.get("screenshots", {}).get(key)
+            if src and os.path.exists(src):
+                try:
+                    os.unlink(src)
+                except OSError:
+                    pass
+        for drow in result.get("downloads", []):
+            qpath = drow.get("quarantined_path")
+            if qpath and os.path.exists(qpath):
+                try:
+                    os.unlink(qpath)
+                except OSError:
+                    pass
+        if args.out:
+            _atomic_write_json(args.out, result)
+            print(f"Wrote result to {args.out}")
+        else:
+            print(json.dumps(result, indent=2, default=str))
 
 
 async def _run_cli_scan(args):

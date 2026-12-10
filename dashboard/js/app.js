@@ -63,9 +63,17 @@ function updateSession() {
   document.getElementById("session").textContent = token() ? `Signed in as ${sessionStorage.getItem("scythe_email") || "analyst"}` : "Not signed in";
   document.getElementById("auth-link").textContent = token() ? "Account" : "Sign in";
 }
+function readRecentScans() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 function remember(id) {
   if (!uuid(id)) return;
-  const recent = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]");
+  const recent = readRecentScans();
   sessionStorage.setItem("scythe_recent_scans", JSON.stringify([id, ...recent.filter(item => item !== id)].slice(0, 30)));
 }
 function reportLink(id) {
@@ -132,7 +140,7 @@ function authPage() {
 }
 function dashboardPage() {
   heading("Your scan workspace", "Only authenticated server results are shown. No sample incidents or confidence values are included.");
-  const recent = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]").filter(uuid);
+  const recent = readRecentScans().filter(uuid);
   app.append(node("h2", "Your scan history"));
   const output = node("section");
   let nextOffset = 0;
@@ -218,9 +226,10 @@ function reportPage() {
     const value = id.lastChild.value.trim();
     if (!uuid(value)) throw new Error("Enter a valid UUID scan ID.");
     const data = await request(`/scans/${value}`); remember(value);
-    clearInterval(polling);
-    if (!data.risk_report && !/failed|unavailable|done|complete/i.test(data.status || "") && refreshCount < 60) {
-      polling = setTimeout(() => { refreshCount += 1; guarded(load); }, 5000);
+    clearTimeout(polling);
+    const isTerminal = /alert_pipeline_done|failed|unavailable|complete/i.test(data.status || "") || Boolean(data.risk_report);
+    if (!isTerminal && refreshCount < 60) {
+      polling = setTimeout(() => { refreshCount += 1; guarded(load); }, 3000);
     }
     output.replaceChildren(node("p", `Status: ${data.status || "unavailable"}`, "badge"), node("p", data.url || "File scan"), verdict(data.risk_report || data), details(data));
     if (!data.risk_report) output.append(node("p", "A final risk report is not available yet. Refresh while the scan is processing.", "muted"));
@@ -286,7 +295,12 @@ function settingsPage() {
     setTimeout(() => { window.removeEventListener("message", listener); if (!acknowledged) notice("No extension acknowledgement. Install or reload the extension, and configure its origin to match this page.", true); }, 2000);
   }));
   app.append(button("Sign out and revoke token", () => guarded(async () => {
-    await request("/auth/logout", { method: "POST" }); clearSession(); notice("Signed out; the server token was revoked.");
+    try {
+      await request("/auth/logout", { method: "POST" });
+      notice("Signed out; the server token was revoked.");
+    } finally {
+      clearSession();
+    }
   })));
 }
 // Retire persistent dashboard credentials from the previous mock prototype.
@@ -296,8 +310,8 @@ updateSession();
 if (page !== "auth" && page !== "home" && !token()) {
   heading("Sign in required", "Sign in before submitting scans or viewing private reports.");
   const link = node("a", "Open sign in"); link.href = "auth.html?next=" + encodeURIComponent(location.pathname + location.search); app.append(link);
-} else ({ auth: authPage, home: () => { heading("SCYTHE", "Inspect URL, file and email evidence through your authenticated analyst workspace."); const link = node("a", "Open dashboard"); link.href = "dashboard.html"; app.append(link); }, dashboard: dashboardPage, scan: scanPage, report: reportPage, email: emailPage, settings: settingsPage }[page] || dashboardPage)();
-window.addEventListener("pagehide", () => { clearInterval(polling); objectUrls.forEach(url => URL.revokeObjectURL(url)); });
+} else ({ auth: authPage, home: () => { heading("SCYTHE", "Inspect URL, file and email evidence through your authenticated analyst workspace."); const link = node("a", "Open dashboard"); link.href = "dashboard.html"; app.append(link); }, loading: () => { heading("Loading workspace", "Preparing your authenticated SCYTHE workspace…"); const link = node("a", "Open dashboard"); link.href = "dashboard.html"; app.append(link); }, dashboard: dashboardPage, scan: scanPage, report: reportPage, email: emailPage, settings: settingsPage }[page] || dashboardPage)();
+window.addEventListener("pagehide", () => { clearTimeout(polling); objectUrls.forEach(url => URL.revokeObjectURL(url)); });
 // Browser back/forward snapshots must re-check session state instead of
 // restoring private report DOM after sign-out or an account switch.
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });

@@ -11,7 +11,9 @@ Integrates all authentic cohorts + spatial crop augmentations + fleet captures:
 Grand Total: >50,000 to 60,000+ visual training representations.
 Strict zero-domain-leakage held-out evaluation on canonical test split.
 """
-import json, time, hashlib, pathlib
+import json
+import hashlib
+import pathlib
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -62,11 +64,13 @@ print("\n[1/7] Loading Extended Phish360 (13,271 images)...")
 train_img_shas = set()
 with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         sha = r["image_sha256"]
         p = CACHE_CENTER / f"{sha}.npy"
-        if not p.is_file(): continue
+        if not p.is_file():
+            continue
         vec = np.load(p)
         label = int(r["label"])
         split = r.get("split", "train")
@@ -90,10 +94,12 @@ for sha in train_img_shas:
 if CACHE_LEFT.is_dir():
     with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
         for line in f:
-            if not line.strip(): continue
+            if not line.strip():
+                continue
             r = json.loads(line)
             sha = r["image_sha256"]
-            if r.get("split") == "test": continue # NEVER leak augmentations into test!
+            if r.get("split") == "test":
+                continue # NEVER leak augmentations into test!
             label = int(r["label"])
             pl = CACHE_LEFT / f"{sha}.npy"
             if pl.is_file():
@@ -115,9 +121,9 @@ for c in zen_chunks:
     d = np.load(c)
     embs = d["embeddings"]
     lbls = d["labels"].tolist()
-    for v, l in zip(embs, lbls):
+    for v, lbl in zip(embs, lbls):
         train_X.append(v)
-        train_y.append(int(l))
+        train_y.append(int(lbl))
         n_zen += 1
 print(f"  Loaded {n_zen} Zenodo vectors into training set.")
 
@@ -126,10 +132,12 @@ print("\n[4/7] Loading PhishingEval 4190 (2,099 images)...")
 n_pe = 0
 with open(PHISHEVAL_PRED, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("image_sha256")
-        if not h: continue
+        if not h:
+            continue
         k = cache_key(h)
         p = PHISHEVAL_CACHE / f"{k}.npy"
         if p.is_file():
@@ -143,10 +151,12 @@ print("\n[5/7] Loading Zenodo Import v1 (833 images)...")
 n_zi = 0
 with open(ZENODO_IMPORT_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("screenshot_sha256")
-        if not h: continue
+        if not h:
+            continue
         p = ZENODO_IMPORT_CACHE / f"{h}.npy"
         if p.is_file():
             train_X.append(np.load(p))
@@ -160,14 +170,17 @@ n_prosp = 0
 unique_prosp_shas = set()
 for p in sorted(LGB_ROOT.glob("prospective_reviewed_dev_v*")):
     m = p / "manifest_paired.jsonl"
-    if not m.is_file(): continue
+    if not m.is_file():
+        continue
     for line in open(m, encoding="utf-8"):
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         emb = r.get("embedding", {})
         ep = emb.get("path")
         sha = emb.get("screenshot_sha256") or r.get("screenshot", {}).get("sha256")
-        if not sha or sha in unique_prosp_shas or not ep: continue
+        if not sha or sha in unique_prosp_shas or not ep:
+            continue
         full_ep = p / "evidence" / ep
         if full_ep.is_file():
             train_X.append(np.load(full_ep))
@@ -182,10 +195,12 @@ n_fleet = 0
 if FLEET_CACHE.is_dir() and FLEET_MANIFEST.is_file():
     seen_fleet_shas = set()
     for line in open(FLEET_MANIFEST, encoding="utf-8"):
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         sha = r.get("screenshot_sha256")
-        if not sha or sha in seen_fleet_shas: continue
+        if not sha or sha in seen_fleet_shas:
+            continue
         p = FLEET_CACHE / f"{sha}.npy"
         if p.is_file():
             train_X.append(np.load(p))
@@ -332,7 +347,7 @@ if test_auc >= 0.92:
     print(f"\nUpdated primary visual_classifier.json with Expanded Master model! SHA: {sha_primary}")
 
 print("\n" + "=" * 70)
-print(f"SUCCESS! Expanded Master Visual Model Saved:")
+print("SUCCESS! Expanded Master Visual Model Saved:")
 print(f"  Artifact: {out_json}")
 print(f"  SHA-256:  {sha_json}")
 print(f"  Weights:  {OUT_DIR / 'visual_mlp_expanded.pt'}")

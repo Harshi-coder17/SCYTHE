@@ -91,6 +91,15 @@ def domain_from_canonical(url):
             or getattr(extracted, "registered_domain", None) or host)
 
 
+def _registrable_domain_matches(url, expected_domain):
+    actual = domain_from_canonical(url)
+    if actual == expected_domain:
+        return True
+    host = (urlsplit(url).hostname or "").rstrip(".").lower().encode("idna").decode("ascii")
+    extracted = domain_extractor()(host)
+    return bool(getattr(extracted, "suffix", "") == expected_domain and actual.endswith(f".{expected_domain}"))
+
+
 def validate_registration(path):
     """Strict preflight. Never load predictions here or infer independent labels."""
     path = Path(path).resolve()
@@ -235,7 +244,7 @@ def validate_registration(path):
             errors.append("canonical URL duplicates or missing domain")
         urls.add(url)
         try:
-            if domain_from_canonical(url) != domain:
+            if not _registrable_domain_matches(url, domain):
                 errors.append("incorrect registrable domain: " + str(sample_id))
         except (ImportError, ValueError, TypeError, UnicodeError) as exc:
             errors.append(f"domain verification {sample_id}: {type(exc).__name__}")

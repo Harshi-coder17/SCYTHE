@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     MAX_LOGIN_ATTEMPTS: int = 5
     LOCKOUT_DURATION_SECONDS: int = 900  # 15 minutes
     AUTH_LOCKOUT_FAIL_CLOSED: bool = True
+    REQUIRE_EMAIL_VERIFICATION: Optional[bool] = None
     MAX_WEBSOCKET_CONNECTIONS_PER_USER: int = 5
 
     # -------------------------
@@ -86,6 +87,7 @@ class Settings(BaseSettings):
     # -------------------------
     CORS_ALLOWED_ORIGINS: str = ""
     ALLOWED_HOSTS: str = "localhost,127.0.0.1,backend,nginx"
+    TRUSTED_PROXIES: str = "127.0.0.1,nginx,localhost"
 
     # -------------------------
     # Database
@@ -244,6 +246,8 @@ class Settings(BaseSettings):
     MODEL_RELEASE_BUNDLE_DIR: str = ""
     MODEL_RELEASE_CHECKSUMS_SHA256: str = ""
     MODEL_ENCODER_SOURCE_DIR: str = "/opt/scythe/mobileclip-dataset"
+    MODEL_INFERENCE_TIMEOUT_SEC: int = 20
+    AUTO_WARM_MODEL_RELEASE: bool = True
 
     # Experimental shadow scoring is opt-in and isolated on its own Celery queue.
     # Expected hashes pin the local artifact checksum manifests and scorer source;
@@ -281,7 +285,7 @@ class Settings(BaseSettings):
     INCIDENT_RETENTION_DAYS: int = 365
 
     SANDBOX_NETWORK: Optional[str] = "scythe_sandbox_net"
-    SANDBOX_IMAGE: str = "scythe-sandbox@sha256:c10140e89411622b4c6331e440690d186f5b7c9f279cf1d88c589379763ac54c"
+    SANDBOX_IMAGE: str = "scythe-sandbox@sha256:c048b100f0d21882385e809d11fca7ad7785934abc59ddceb6309da1722799d9"
     SANDBOX_RUNNER_SECRET: str = ""
     SHARED_SCANS_VOLUME: Optional[str] = "scythe_shared_scans"
     SANDBOX_TIMEOUT_SEC: int = 120
@@ -327,6 +331,23 @@ class Settings(BaseSettings):
         "amazon.com",
         "wikipedia.org",
         "wikimedia.org",
+        "whatsapp.com",
+        "facebook.com",
+        "meta.com",
+        "instagram.com",
+        "youtube.com",
+        "twitter.com",
+        "x.com",
+        "linkedin.com",
+        "reddit.com",
+        "netflix.com",
+        "chatgpt.com",
+        "openai.com",
+        "claude.ai",
+        "discord.com",
+        "spotify.com",
+        "zoom.us",
+        "telegram.org",
     ]
 
     @field_validator("SUPERUSER_EMAILS", "TRUSTED_ALLOWLIST_DOMAINS", mode="before")

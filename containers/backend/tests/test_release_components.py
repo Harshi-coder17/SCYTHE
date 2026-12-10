@@ -185,3 +185,28 @@ def test_visual_scoring_uses_safe_weights_and_descriptor(tmp_path, monkeypatch):
     output = components.score_components(tmp_path, hashes, {"visual": descriptor}, None, Path("fixture.png"), tmp_path)
     assert output["visual"]["phishing_probability"] == .5
     assert output["visual"]["artifact_hashes"] == descriptor
+
+
+def test_score_components_propagates_sanitized_component_detail(tmp_path):
+    contract = {"scoring_backend": "json_linear_logistic"}
+    hashes, descriptor = bundle(tmp_path, {"classes": [0, 1], "coef": [0.] * 512, "intercept": 0.}, contract)
+
+    blank_path = tmp_path / "blank.png"
+    Image.new("RGB", (960, 401), "white").save(blank_path)
+    blank_res = components.score_components(tmp_path, hashes, {"visual": descriptor}, None, blank_path, tmp_path)
+    assert blank_res["visual"]["status"] == "unavailable"
+    assert blank_res["visual"]["error_reason"] == "component_unavailable"
+    assert blank_res["visual"]["component_detail"] == "near_uniform_image"
+
+    small_path = tmp_path / "small.png"
+    Image.new("RGB", (100, 100), "white").save(small_path)
+    small_res = components.score_components(tmp_path, hashes, {"visual": descriptor}, None, small_path, tmp_path)
+    assert small_res["visual"]["error_reason"] == "component_unavailable"
+    assert small_res["visual"]["component_detail"] == "incompatible_viewport"
+
+    missing_res = components.score_components(tmp_path, hashes, {"visual": descriptor}, None, None, tmp_path)
+    assert missing_res["visual"]["error_reason"] == "component_unavailable"
+    assert missing_res["visual"]["component_detail"] == "missing_screenshot"
+
+    assert components._sanitize_component_detail(RuntimeError("/secret/path")) == "component_unavailable"
+    assert components._sanitize_component_detail(ValueError("bad /etc/passwd path")) == "component_unavailable"

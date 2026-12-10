@@ -96,11 +96,23 @@ def _get_scan_fields(scan_id: str) -> dict:
         return {"url": scan.url, "user_id": scan.user_id}
 
 
+def _stamp_observation_capture_id(cyberintel: dict, scan_id: str) -> dict:
+    if not isinstance(cyberintel, dict):
+        return cyberintel
+    obs_map = cyberintel.get("scythe_observations")
+    if not isinstance(obs_map, dict):
+        return cyberintel
+    for obs in obs_map.values():
+        if isinstance(obs, dict) and obs.get("capture_id") is None:
+            obs["capture_id"] = scan_id
+    return cyberintel
+
+
 def _get_cyberintel(scan_id: str, browser_features: dict) -> dict:
 
     cache_path = os.path.join(_scan_dir(scan_id), "cyberintel.json")
     if os.path.exists(cache_path):
-        return _load_json(cache_path)
+        return _stamp_observation_capture_id(_load_json(cache_path), scan_id)
 
     target = browser_features.get("target") or browser_features.get("url")
     if not target:
@@ -110,7 +122,7 @@ def _get_cyberintel(scan_id: str, browser_features: dict) -> dict:
             logger.exception("[%s] Could not look up scan.url as a cyberintel fallback", scan_id)
             target = None
 
-    cyberintel = run_cyberintel(target) if target else {}
+    cyberintel = run_cyberintel(target, capture_id=scan_id) if target else {}
 
     with open(cache_path, "w") as f:
         json.dump(cyberintel, f, indent=2, default=str)
@@ -189,6 +201,7 @@ def _execute_risk_fusion(self, scan_id: str):
         engine = RiskFusionEngine()
         if settings.MODEL_RELEASE_ENABLED:
             from tasks.model_inference import infer
+            _stamp_observation_capture_id(cyberintel, scan_id)
             release_result = infer({"cyberintel": cyberintel, "capture_id": scan_id,
                                     "browser_features": browser_features, "sandbox_features": sandbox_features,
                                     "consistency_report": consistency_report,

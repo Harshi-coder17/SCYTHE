@@ -10,10 +10,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 
 from services.model_features.url_features import (
-    FEATURE_NAMES, FEATURE_NAMES_V1, FEATURE_NAMES_V2, build_url_feature_vector
+    FEATURE_NAMES, FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, build_url_feature_vector
 )
 
 PREPROCESSING_VERSION = "dataset-960x401-topcrop-apple-mobileclip-s0-resize256-center256-totensor-fp32-v1"
@@ -145,16 +146,18 @@ def _load_encoder(contract, source_root):
 
 
 def encode_image(image_path, contract, encoder_source_root):
-    import numpy as np
-    import torch
-    import torch.nn.functional as functional
     from PIL import Image
-    from torchvision.transforms import InterpolationMode, functional as transforms
 
     if image_path is None or not Path(image_path).is_file():
         raise ValueError("missing_screenshot")
     with Image.open(image_path) as image:
         image = standardize(image)
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as functional
+    from torchvision.transforms import InterpolationMode, functional as transforms
+
     encoder, preprocess = _load_encoder(contract, encoder_source_root)
     if contract["selected_representation"] == "center":
         tensors = [preprocess(image)]
@@ -202,11 +205,14 @@ def _url_score(root, descriptor, contract, raw_url):
     if backend == "lightgbm_native_booster":
         import lightgbm
         import numpy as np
-        if contract_features not in (FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES):
+        if contract_features not in (FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, FEATURE_NAMES):
             raise ValueError("url_contract_mismatch")
         if key not in _NATIVE_CACHE:
             model = lightgbm.Booster(model_file=str(path))
-            if (model.num_feature() != len(contract_features) or tuple(model.feature_name()) != contract_features
+            feature_names = tuple(model.feature_name())
+            expected_generic = tuple(f"Column_{i}" for i in range(len(contract_features)))
+            if (model.num_feature() != len(contract_features)
+                    or (feature_names != contract_features and feature_names != expected_generic)
                     or not str(model.dump_model().get("objective", "")).startswith("binary")):
                 raise ValueError("url_model_mismatch")
             _NATIVE_CACHE[key] = model
@@ -276,6 +282,17 @@ def char_tfidf_probability(vectorizer, head, canonical_url, feature_contract=Non
     return 1 / (1 + math.exp(-logit)) if logit >= 0 else math.exp(logit) / (1 + math.exp(logit))
 
 
+_VALID_DETAIL_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _sanitize_component_detail(exc: Exception) -> str:
+    if isinstance(exc, ValueError):
+        raw = str(exc).strip()
+        if _VALID_DETAIL_RE.fullmatch(raw):
+            return raw
+    return "component_unavailable"
+
+
 def score_components(root: Path, hashes: dict, requirements: dict, raw_url: str | None,
                      image_path: Path | None, encoder_source_root: Path) -> dict:
     result = {}
@@ -300,5 +317,6 @@ def score_components(root: Path, hashes: dict, requirements: dict, raw_url: str 
             if type(exc).__name__ == "SoftTimeLimitExceeded":
                 raise
             result[kind] = {"status": "unavailable", "phishing_probability": None,
-                            "artifact_hashes": {}, "error_reason": "component_unavailable"}
+                            "artifact_hashes": {}, "error_reason": "component_unavailable",
+                            "component_detail": _sanitize_component_detail(exc)}
     return result

@@ -27,7 +27,7 @@ COPY sandbox/docker/requirements.txt .
 # in ttf-ubuntu-font-family on a Debian "trixie"-based image, which
 # doesn't exist on Debian and fails the build. The apt-get list above
 # already covers what headless Chromium actually needs.
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 # Note: testing/ and batch evaluation harnesses are deliberately excluded
 # from this image so only the single-scan production engine is shipped.
 

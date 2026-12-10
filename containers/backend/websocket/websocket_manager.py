@@ -107,6 +107,9 @@ class WebSocketManager:
         except Exception:
             logger.exception("[%s] error checking risk cache on browser connect, falling back to pubsub", scan_id)
 
+        prev_task = self._listen_tasks.pop(f"browser:{scan_id}", None)
+        if prev_task and not prev_task.done():
+            prev_task.cancel()
         self._listen_tasks[f"browser:{scan_id}"] = asyncio.create_task(
             self._forward_channel(_scan_channel(scan_id), websocket, one_shot=True, timeout_sec=300, scan_id=scan_id)
         )

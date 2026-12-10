@@ -17,7 +17,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes --prefix=/install -r requirements.txt
 
 
 # --- Runtime stage: minimal, non-root ---
@@ -66,4 +66,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=5 \
 ENTRYPOINT ["/app/entrypoint.sh"]
 # Only Docker-private peers may supply proxy headers. Nginx overwrites X-Forwarded-For
 # with the socket peer address, so client-supplied chains are never trusted.
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--log-level", "info", "--proxy-headers", "--forwarded-allow-ips=172.24.0.10"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--log-level", "info", "--proxy-headers", "--forwarded-allow-ips=172.24.0.250"]

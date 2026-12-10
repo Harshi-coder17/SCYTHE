@@ -38,9 +38,18 @@ async function protectionEnabled() {
     });
   });
 }
+
+async function autoDeepScanEnabled() {
+  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.sync) return false;
+  return new Promise((resolve) => {
+    chrome.storage.sync.get(["autoDeepScanEnabled"], (result) => {
+      resolve(result?.autoDeepScanEnabled === true);
+    });
+  });
+}
+
 const RISK_BLOCK_THRESHOLD = 70;
-// Stage 2 (deep scan) is triggered when Quick Scan score >= this threshold.
-// Keeps Stage 2 payload confined to genuinely suspicious pages.
+// Stage 2 (deep scan) requires explicit user trigger or autoDeepScanEnabled opt-in.
 const STAGE2_THRESHOLD = 40;
 
 const scanCache    = new Map(); // tabId -> { url, result, timestamp }
@@ -55,6 +64,45 @@ const stage2Pending = new Map();
 const runtimeEvents = new Map();
 
 const bypassedTabs = new Map(); // tabId -> url the user chose to proceed to anyway
+
+let _sessionHydratedPromise = null;
+
+async function ensureSessionHydrated() {
+  if (!chrome?.storage?.session?.get) return;
+  if (!_sessionHydratedPromise) {
+    _sessionHydratedPromise = chrome.storage.session
+      .get(["bypassedTabs", "scanCache", "runtimeEvents"])
+      .then((stored) => {
+        for (const [k, v] of Object.entries(stored?.bypassedTabs || {})) {
+          const tabId = Number(k);
+          if (Number.isFinite(tabId) && !bypassedTabs.has(tabId)) bypassedTabs.set(tabId, v);
+        }
+        for (const [k, v] of Object.entries(stored?.scanCache || {})) {
+          const tabId = Number(k);
+          if (Number.isFinite(tabId) && !scanCache.has(tabId)) scanCache.set(tabId, v);
+        }
+        for (const [k, v] of Object.entries(stored?.runtimeEvents || {})) {
+          const tabId = Number(k);
+          if (Number.isFinite(tabId) && !runtimeEvents.has(tabId)) runtimeEvents.set(tabId, v);
+        }
+      })
+      .catch(() => {});
+  }
+  await _sessionHydratedPromise;
+}
+
+async function persistSessionMap(key, mapObj) {
+  if (!chrome?.storage?.session?.set) return;
+  const serialized = {};
+  for (const [k, v] of mapObj.entries()) {
+    serialized[String(k)] = v;
+  }
+  try {
+    await chrome.storage.session.set({ [key]: serialized });
+  } catch {
+    // Session storage unavailable or quota exceeded; ignore.
+  }
+}
 
 /* ---------- Message listener (popup.js / content.js / bdr.js / warning.js) ---------- */
 
@@ -78,7 +126,9 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     case "BDR_EVENTS": {
       // Shape sent by content.js/bdr.js: { type: 'BDR_EVENTS', events: [{event_type, details, timestamp}, ...] }
       const tabId = sender.tab?.id;
+      const tabUrl = sender.tab?.url;
       if (tabId == null) return false;
+      if (tabUrl && isInternalOrDashboardUrl(tabUrl)) return false;
 
       const events = Array.isArray(message.events) ? message.events : [];
       if (events.length === 0) return false;
@@ -94,6 +144,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 
       existing.reasons = "Runtime behavioural analysis detected suspicious activity on this page.";
       runtimeEvents.set(tabId, existing);
+      persistSessionMap("runtimeEvents", runtimeEvents);
 
       console.debug("[SCYTHE] BDR_EVENTS merged for tab", tabId, existing);
       return false;
@@ -105,6 +156,12 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       const tabUrl = sender.tab?.url;
       if (tabId == null) return false;
 
+      // Never block trusted or internal domains via client-side runtime heuristics
+      if (tabUrl && isInternalOrDashboardUrl(tabUrl)) {
+        console.info("[SCYTHE] Suppressed BDR_CRITICAL for trusted origin:", tabUrl, message.alert_type);
+        return false;
+      }
+
       const existing = runtimeEvents.get(tabId) || { score: 0, indicators: [], reasons: "" };
       existing.score = 100;
       if (!existing.indicators.includes(message.alert_type)) {
@@ -112,6 +169,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       }
       existing.reasons = `Critical runtime threat detected: ${message.alert_type}`;
       runtimeEvents.set(tabId, existing);
+      persistSessionMap("runtimeEvents", runtimeEvents);
 
       console.warn("[SCYTHE] BDR_CRITICAL on tab", tabId, message.alert_type, message.details);
 
@@ -126,10 +184,15 @@ function handleRuntimeMessage(message, sender, sendResponse) {
     }
 
     case "ALLOW_SITE":
-      if (sender.tab?.id != null && message.url) {
-        bypassedTabs.set(sender.tab.id, message.url);
-      }
-      sendResponse({ ok: true });
+      ensureSessionHydrated()
+        .then(() => {
+          if (sender.tab?.id != null && message.url) {
+            bypassedTabs.set(sender.tab.id, message.url);
+            return persistSessionMap("bypassedTabs", bypassedTabs);
+          }
+          return undefined;
+        })
+        .finally(() => sendResponse({ ok: true }));
       return true;
 
     // ── V10 Stage 2: Manual trigger from popup.js ───────────────────────
@@ -164,6 +227,7 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 }
 
 async function handleGetScanResult(message, sender) {
+  await ensureSessionHydrated();
   const { tabId, url } = message;
 
   if (!url) {
@@ -195,6 +259,7 @@ async function handleGetScanResult(message, sender) {
   }
 
   scanCache.set(tabId, { url, result: finalResult, timestamp: Date.now() });
+  persistSessionMap("scanCache", scanCache);
   updateBadge(tabId, finalResult.riskScore);
 
   return finalResult;
@@ -202,7 +267,35 @@ async function handleGetScanResult(message, sender) {
 
 /* ---------- Scanning ---------- */
 
+function isInternalOrDashboardUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "[::1]" ||
+      parsed.origin === _API_BASE ||
+      (typeof isTrustedDomain === "function" && isTrustedDomain(url))
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function scanUrl(url) {
+  if (isInternalOrDashboardUrl(url)) {
+    const isExternalTrusted = typeof isTrustedDomain === "function" && isTrustedDomain(url);
+    return {
+      riskScore: 0,
+      status: "Allowed",
+      isPlaceholder: false,
+      reasons: isExternalTrusted ? "Verified Trusted Domain" : "SCYTHE Management Console (Trusted Internal Origin)",
+      indicators: [],
+      scannedAt: Date.now(),
+    };
+  }
+
   try {
     const apiResult = await callBackendApi(url);
     if (apiResult) return apiResult;
@@ -305,6 +398,9 @@ async function submitStage2Payload(tabId, url, screenshotBase64, html) {
     });
 
     if (!resp.ok) {
+      if (resp.status === 401 && chrome.storage?.local?.remove) {
+        chrome.storage.local.remove(["scythe_token", "scythe_email"]);
+      }
       const errText = await resp.text().catch(() => resp.statusText);
       throw new Error(`Stage 2 backend error ${resp.status}: ${errText}`);
     }
@@ -619,6 +715,7 @@ function dismissPulseForTab(tabId) {
 async function blockTabWithWarning(tabId, url, result) {
   if (tabId == null || !url) return;
   if (url.startsWith(chrome.runtime.getURL(""))) return; // don't block our own pages
+  await ensureSessionHydrated();
   if (bypassedTabs.get(tabId) === url) return; // user already chose to continue here
 
   // The tab may have closed or navigated elsewhere by the time an async
@@ -635,7 +732,7 @@ async function blockTabWithWarning(tabId, url, result) {
     score: String(result.riskScore ?? 0),
     severity: result.status ?? "Blocked",
     explanation: result.reasons ?? "",
-    indicators: encodeURIComponent(JSON.stringify(result.indicators ?? [])),
+    indicators: JSON.stringify(result.indicators ?? []),
   });
 
   try {
@@ -655,28 +752,48 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
   if (!/^https?:\/\//.test(url)) return;
   if (!(await protectionEnabled())) return;
+  await ensureSessionHydrated();
   if (bypassedTabs.get(tabId) === url) return;
 
   // Fresh navigation — clear any stale runtime detections and Stage 2 jobs
   // from the previous page.
   runtimeEvents.delete(tabId);
+  persistSessionMap("runtimeEvents", runtimeEvents);
   clearStage2Job(tabId);
 
   const result = await scanUrl(url);
   scanCache.set(tabId, { url, result, timestamp: Date.now() });
+  persistSessionMap("scanCache", scanCache);
   updateBadge(tabId, result.riskScore);
 
   if (result.riskScore >= RISK_BLOCK_THRESHOLD) {
-    blockTabWithWarning(tabId, url, result);
+    const hasIOCs = Array.isArray(result.indicators) && result.indicators.some(
+      (ind) => typeof ind === "string" && (
+        ind.toLowerCase().includes("threat intel") ||
+        ind.toLowerCase().includes("phish") ||
+        ind.toLowerCase().includes("malware") ||
+        ind.toLowerCase().includes("blocked")
+      )
+    );
+    if (hasIOCs || result.status === "Blocked") {
+      blockTabWithWarning(tabId, url, result);
+    } else {
+      updateBadge(tabId, result.riskScore);
+      if (await autoDeepScanEnabled()) {
+        triggerStage2(tabId, url).catch((err) =>
+          console.warn("[SCYTHE] Stage 2 dispatch failed:", err)
+        );
+      }
+    }
   }
 
-  // ── V10: Trigger Stage 2 for suspicious pages (non-blocking) ────────
-  // Score between STAGE2_THRESHOLD and RISK_BLOCK_THRESHOLD: suspicious
-  // but not blocked — start deep analysis in the background.
+  // ── V10: Opt-in Stage 2 capture for suspicious pages ────────────────────
   if (result.riskScore >= STAGE2_THRESHOLD && result.riskScore < RISK_BLOCK_THRESHOLD) {
-    triggerStage2(tabId, url).catch((err) =>
-      console.warn("[SCYTHE] Stage 2 dispatch failed:", err)
-    );
+    if (await autoDeepScanEnabled()) {
+      triggerStage2(tabId, url).catch((err) =>
+        console.warn("[SCYTHE] Stage 2 dispatch failed:", err)
+      );
+    }
   }
 });
 
@@ -684,13 +801,15 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.url && /^https?:\/\//.test(tab.url)) {
-    protectionEnabled().then((enabled) => {
+    protectionEnabled().then(async (enabled) => {
       if (!enabled) return;
+      await ensureSessionHydrated();
       const cached = scanCache.get(tabId);
       const alreadyScanned = cached && cached.url === tab.url && Date.now() - cached.timestamp < CACHE_TTL_MS;
       if (!alreadyScanned) {
         scanUrl(tab.url).then((result) => {
           scanCache.set(tabId, { url: tab.url, result, timestamp: Date.now() });
+          persistSessionMap("scanCache", scanCache);
           updateBadge(tabId, result.riskScore);
         });
       } else {
@@ -707,10 +826,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await ensureSessionHydrated();
   scanCache.delete(tabId);
   bypassedTabs.delete(tabId);
   runtimeEvents.delete(tabId);
+  persistSessionMap("scanCache", scanCache);
+  persistSessionMap("bypassedTabs", bypassedTabs);
+  persistSessionMap("runtimeEvents", runtimeEvents);
   stopPulseAnimation(tabId);
   pulseDismissed.delete(tabId);
   clearStage2Job(tabId);  // V10: clean up Stage 2 job tracking
@@ -745,6 +868,7 @@ function readPageColorScheme() {
 
 async function detectAndSyncTheme(tabId) {
   try {
+    if (!(await protectionEnabled())) return;
     const [{ result: theme } = {}] = await chrome.scripting.executeScript({
       target: { tabId },
       func: readPageColorScheme,

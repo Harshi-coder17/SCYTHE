@@ -15,8 +15,13 @@ Architecture note:
     Celery 5.x with `ModuleNotFoundError: No module named 'tasks'`.
 """
 
+import logging
+
 from celery import Celery
+from celery.signals import worker_ready
 from config import settings
+
+logger = logging.getLogger(__name__)
 
 
 celery = Celery(
@@ -37,6 +42,7 @@ celery = Celery(
         "tasks.file_cleanup",     # periodic artifact retention (finding #8 fix)
         "tasks.job_reconciliation", # periodic stuck job reconciliation (finding #7 fix)
         "tasks.db_backup",        # automated daily PostgreSQL logical backups (Finding #6)
+        "tasks.threat_feed",      # automated threat intel feed ingestion into Redis Tier 0
         "tasks.email_header_analysis",
         "tasks.email_url_analysis",
         "tasks.email_attachment_analysis",
@@ -73,6 +79,7 @@ celery.conf.update(
         "tasks.file_cleanup": {"queue": "default"},
         "tasks.job_reconciliation": {"queue": "default"},
         "tasks.db_backup": {"queue": "default"},
+        "tasks.sync_threat_feeds": {"queue": "default"},
         "tasks.email_header_analysis": {"queue": "default"},
         "tasks.email_url_analysis": {"queue": "default"},
         "tasks.email_attachment_analysis": {"queue": "default"},
@@ -80,6 +87,21 @@ celery.conf.update(
         "tasks.email_consistency": {"queue": "default"},
     },
 )
+
+@worker_ready.connect
+def _auto_warm_models_worker(sender=None, **_kwargs):
+    """Pre-warm verified release models when the dedicated models worker boots."""
+    hostname = getattr(sender, "hostname", "") or ""
+    if not hostname.startswith("models@"):
+        return
+    if not settings.MODEL_RELEASE_ENABLED or not getattr(settings, "AUTO_WARM_MODEL_RELEASE", True):
+        return
+    try:
+        celery.send_task("tasks.warm_model_release", queue="models")
+        logger.info("Dispatched startup model release warmup on models worker (%s)", hostname)
+    except Exception as exc:
+        logger.warning("Could not enqueue startup model release warmup: %s", exc)
+
 
 if __name__ == "__main__":
     # Run via: celery -A celery_worker worker --loglevel=info

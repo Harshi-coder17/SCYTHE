@@ -20,7 +20,6 @@ import logging
 from typing import Optional
 
 from PIL import Image
-Image.MAX_IMAGE_PIXELS = 25_000_000  # 5,000 x 5,000 px limit (~100MB max RGBA memory)
 
 try:
     import imagehash
@@ -33,6 +32,8 @@ import numpy as np
 from ai_engine.ocr import extract_text
 from ai_engine.vision import analyze_screenshot
 from ai_engine.dom_extractor import extract_features
+
+Image.MAX_IMAGE_PIXELS = 25_000_000  # 5,000 x 5,000 px limit (~100MB max RGBA memory)
 
 logger = logging.getLogger(__name__)
 
@@ -63,17 +64,20 @@ class ConsistencyEngine:
         }
 
     def _compare_images(self, path_a: str, path_b: str) -> float:
-        if _HAS_IMAGEHASH:
-            hash_a = imagehash.average_hash(Image.open(path_a))
-            hash_b = imagehash.average_hash(Image.open(path_b))
-            max_distance = len(hash_a.hash) ** 2
-            distance = hash_a - hash_b
-            return float(max(0.0, 1.0 - (distance / max_distance)))
+        with Image.open(path_a) as img_a, Image.open(path_b) as img_b:
+            if _HAS_IMAGEHASH:
+                ahash_a = imagehash.average_hash(img_a)
+                ahash_b = imagehash.average_hash(img_b)
+                ahash_sim = max(0.0, 1.0 - ((ahash_a - ahash_b) / (len(ahash_a.hash) ** 2)))
+                phash_a = imagehash.phash(img_a)
+                phash_b = imagehash.phash(img_b)
+                phash_sim = max(0.0, 1.0 - ((phash_a - phash_b) / (len(phash_a.hash) ** 2)))
+                return float(max(ahash_sim, phash_sim))
 
-        img_a = np.asarray(Image.open(path_a).convert("L").resize((64, 64)), dtype=float)
-        img_b = np.asarray(Image.open(path_b).convert("L").resize((64, 64)), dtype=float)
-        mean_abs_diff = np.mean(np.abs(img_a - img_b)) / 255.0
-        return float(max(0.0, 1.0 - mean_abs_diff))
+            gray_a = np.asarray(img_a.convert("L").resize((64, 64)), dtype=float)
+            gray_b = np.asarray(img_b.convert("L").resize((64, 64)), dtype=float)
+            mean_abs_diff = np.mean(np.abs(gray_a - gray_b)) / 255.0
+            return float(max(0.0, 1.0 - mean_abs_diff))
 
     def compare_ocr(self, browser_ocr_text: str, sandbox_png_path: str) -> dict:
         try:
@@ -82,15 +86,19 @@ class ConsistencyEngine:
             logger.exception("Sandbox OCR extraction failed")
             sandbox_ocr_text = ""
 
-        browser_stripped = (browser_ocr_text or "").strip()
-        sandbox_stripped = (sandbox_ocr_text or "").strip()
+        browser_norm = " ".join((browser_ocr_text or "").lower().split())
+        sandbox_norm = " ".join((sandbox_ocr_text or "").lower().split())
 
+        indeterminate = not browser_norm and not sandbox_norm
 
-        indeterminate = not browser_stripped and not sandbox_stripped
-
-        similarity = difflib.SequenceMatcher(
-            None, browser_stripped, sandbox_stripped
-        ).ratio()
+        if not browser_norm or not sandbox_norm:
+            similarity = 1.0 if indeterminate else 0.0
+        else:
+            seq_ratio = difflib.SequenceMatcher(None, browser_norm, sandbox_norm).ratio()
+            tokens_a = set(browser_norm.split())
+            tokens_b = set(sandbox_norm.split())
+            dice = (2.0 * len(tokens_a & tokens_b)) / (len(tokens_a) + len(tokens_b))
+            similarity = float(max(seq_ratio, dice))
 
         return {
             "similarity": similarity,
@@ -267,6 +275,23 @@ class ConsistencyEngine:
         sandbox_png_path = sandbox_artifacts["png_path"]
         sandbox_html_path = sandbox_artifacts["html_path"]
         sandbox_metadata = sandbox_artifacts.get("metadata", {})
+        # If sandbox detonation failed or was skipped by threshold policy, keep all
+        # comparison channels indeterminate instead of generating false cloaking alerts.
+        sandbox_available = sandbox_artifacts.get("sandbox_available")
+        if sandbox_available is None and isinstance(sandbox_metadata, dict):
+            sandbox_available = sandbox_metadata.get("sandbox_available", True)
+        if sandbox_available is False:
+            comparisons = {
+                "screenshot": {"similarity": 1.0, "method": "unavailable", "indeterminate": True, "reason": "sandbox_unavailable"},
+                "ocr": {"similarity": 1.0, "sandbox_ocr_text": "", "indeterminate": True, "reason": "sandbox_unavailable"},
+                "dom": {"similarity": 1.0, "sandbox_dom": {}, "indeterminate": True, "reason": "sandbox_unavailable"},
+                "metadata": {"similarity": 1.0, "title_similarity": 1.0, "final_url_match": True, "indeterminate": True, "reason": "sandbox_unavailable"},
+                "logo": {"similarity": 1.0, "browser_brand": self._logo_signature(browser_vision), "sandbox_brand": None, "indeterminate": True, "reason": "sandbox_unavailable"},
+            }
+            report = self.generate_consistency_report(comparisons)
+            report["sandbox_available"] = False
+            return report
+
         # Read the availability flag set by tasks/consistency.py.
         # When False, compare_dom() returns indeterminate=True and the DOM
         # channel is excluded from the weighted consistency score.

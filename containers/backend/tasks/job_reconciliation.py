@@ -32,7 +32,6 @@ RUNNING_STATUSES = {
     "sandbox_analysis_dispatch_failed",
     "consistency_dispatch_failed",
     "risk_fusion_dispatch_failed",
-    "alert_pipeline_dispatch_failed",
 }
 
 

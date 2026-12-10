@@ -63,37 +63,42 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 _DUMMY_HASH: str = hash_password("dummy-password-scythe-timing-guard-v1")
 
 
-def _send_verification_email(recipient_email: str, token: str) -> None:
-    """Send email verification link via configured SMTP gateway."""
+def _send_smtp_email(recipient_email: str, subject: str, body: str) -> None:
+    """Send transactional email via SMTP with verified TLS certificate validation."""
     smtp_host = getattr(settings, "SMTP_HOST", "")
     if not smtp_host:
         return
     import smtplib
+    import ssl
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
 
     msg = MIMEMultipart()
     msg["From"] = getattr(settings, "SMTP_FROM", "noreply@scythe.local")
     msg["To"] = recipient_email
-    msg["Subject"] = "Verify Your SCYTHE Email Address"
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain"))
 
+    port = getattr(settings, "SMTP_PORT", 587)
+    with smtplib.SMTP(smtp_host, port, timeout=10) as server:
+        if getattr(settings, "SMTP_TLS", True):
+            server.starttls(context=ssl.create_default_context())
+        user = getattr(settings, "SMTP_USER", None)
+        pwd = getattr(settings, "SMTP_PASSWORD", None)
+        if user and pwd:
+            server.login(user, pwd)
+        server.send_message(msg)
+
+
+def _send_verification_email(recipient_email: str, token: str) -> None:
+    """Send email verification link via configured SMTP gateway."""
     body = (
         f"Please verify your email address for your SCYTHE account ({recipient_email}).\n\n"
         f"Your verification token is:\n{token}\n\n"
         f"This token is valid for 24 hours.\n"
         f"If you did not request this, please ignore this email."
     )
-    msg.attach(MIMEText(body, "plain"))
-
-    port = getattr(settings, "SMTP_PORT", 587)
-    with smtplib.SMTP(smtp_host, port, timeout=10) as server:
-        if getattr(settings, "SMTP_TLS", True):
-            server.starttls()
-        user = getattr(settings, "SMTP_USER", None)
-        pwd = getattr(settings, "SMTP_PASSWORD", None)
-        if user and pwd:
-            server.login(user, pwd)
-        server.send_message(msg)
+    _send_smtp_email(recipient_email, "Verify Your SCYTHE Email Address", body)
 
 
 def _dispatch_verification_token(email: str, token: str) -> None:
@@ -241,6 +246,15 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    require_verified = getattr(settings, "REQUIRE_EMAIL_VERIFICATION", None)
+    if require_verified is None:
+        require_verified = settings.is_production
+    if require_verified and getattr(user, "is_verified", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email address must be verified before signing in.",
+        )
+
     reset_failed_login(email, client_ip)
 
     # Automatic hash rotation: upgrade legacy hash to SHA-256 pre-hashed format on successful login
@@ -254,7 +268,8 @@ def login(
             user.email,
         )
 
-    access_token = create_access_token(data={"sub": user.id})
+    token_ver = user.token_version if isinstance(getattr(user, "token_version", None), int) else 0
+    access_token = create_access_token(data={"sub": user.id, "tv": token_ver})
     return TokenResponse(access_token=access_token)
 
 
@@ -274,35 +289,13 @@ def logout(
 
 def _send_password_reset_email(recipient_email: str, token: str) -> None:
     """Send password reset email via configured SMTP gateway."""
-    smtp_host = getattr(settings, "SMTP_HOST", "")
-    if not smtp_host:
-        return
-    import smtplib
-    from email.mime.text import MIMEText
-    from email.mime.multipart import MIMEMultipart
-
-    msg = MIMEMultipart()
-    msg["From"] = getattr(settings, "SMTP_FROM", "noreply@scythe.local")
-    msg["To"] = recipient_email
-    msg["Subject"] = "SCYTHE Password Reset Request"
-
     body = (
         f"A password reset was requested for your SCYTHE account ({recipient_email}).\n\n"
         f"Your reset token is:\n{token}\n\n"
         f"This token is valid for 15 minutes.\n"
         f"If you did not request this, please ignore this email."
     )
-    msg.attach(MIMEText(body, "plain"))
-
-    port = getattr(settings, "SMTP_PORT", 587)
-    with smtplib.SMTP(smtp_host, port, timeout=10) as server:
-        if getattr(settings, "SMTP_TLS", True):
-            server.starttls()
-        user = getattr(settings, "SMTP_USER", None)
-        pwd = getattr(settings, "SMTP_PASSWORD", None)
-        if user and pwd:
-            server.login(user, pwd)
-        server.send_message(msg)
+    _send_smtp_email(recipient_email, "SCYTHE Password Reset Request", body)
 
 
 @router.post(
@@ -420,8 +413,11 @@ def confirm_password_reset(
             detail="Invalid or expired password reset token.",
         )
 
-    # 4. Hash new password and persist the password and token revocation together.
+    # 4. Hash new password, rotate token_version to invalidate all prior sessions,
+    # and persist token revocation atomically.
     user.hashed_password = hash_password(payload.new_password)
+    current_tv = user.token_version if isinstance(getattr(user, "token_version", None), int) else 0
+    user.token_version = current_tv + 1
     if not revoke_token(payload.token, db=db, commit=False):
         db.rollback()
         raise HTTPException(

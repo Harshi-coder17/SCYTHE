@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -23,6 +24,7 @@ security = load("security_scan")
 
 def valid_config():
     env = {"ENVIRONMENT": "production", "REQUIRE_REAL_CERT": "true",
+           "SECRET_KEY": "app-secret-" + "0" * 32,
            "SCYTHE_DB_PASSWORD": "db-secret-" + "a" * 32,
            "POSTGRES_ROOT_PASSWORD": "root-secret-" + "b" * 32,
            "REDIS_PASSWORD": "redis-secret-" + "c" * 32,
@@ -151,9 +153,13 @@ def test_production_rejects_enabled_or_unset_experimental_shadow_scoring():
 def test_real_production_overlay_merge_uses_dummy_values_and_preserves_tls_tmpfs(tmp_path):
     file = tmp_path / "fixture.env"
     values = {name: f"{name.lower()}-fixture-only-credential-0123456789" for name in (
-        "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
+        "SECRET_KEY", "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
         "SANDBOX_RUNNER_SECRET", "BACKUP_ENCRYPTION_KEY")}
-    values.update(SCYTHE_PUBLIC_HOST="scythe-project.com", SCYTHE_PUBLIC_ORIGIN="https://scythe-project.com")
+    values.update(
+        SCYTHE_PUBLIC_HOST="scythe-project.com",
+        SCYTHE_PUBLIC_ORIGIN="https://scythe-project.com",
+        SANDBOX_IMAGE="sha256:" + "a" * 64,
+    )
     file.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n")
     try:
         config = production.merged_config(file)
@@ -236,3 +242,66 @@ def test_secret_snapshot_does_not_copy_ignored_environment_or_external_links(tmp
     security.source_snapshot(output)
     assert (output / "source.py").is_file()
     assert not (output / ".env").exists()
+
+
+def test_sandbox_sync_script_passes_on_repository():
+    sandbox_sync = load("check_sandbox_sync")
+    sandbox_sync.main()
+
+
+def test_secret_sync_redacts_mismatched_values(tmp_path, monkeypatch, capsys):
+    secret_sync = load("check_secret_sync")
+    root_env = tmp_path / ".env"
+    backend_env = tmp_path / "containers" / "backend" / ".env"
+    backend_env.parent.mkdir(parents=True)
+    root_secret = "secret-alpha-value-123456"
+    backend_secret = "secret-beta-value-987654"
+    root_env.write_text(f"SCYTHE_DB_PASSWORD={root_secret}\n", encoding="utf-8")
+    backend_env.write_text(f"SCYTHE_DB_PASSWORD={backend_secret}\n", encoding="utf-8")
+    fake_script = tmp_path / "scripts" / "check_secret_sync.py"
+    fake_script.parent.mkdir(parents=True)
+    monkeypatch.setattr(secret_sync, "__file__", str(fake_script))
+
+    with pytest.raises(SystemExit) as exc:
+        secret_sync.main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert root_secret not in captured.err and root_secret not in captured.out
+    assert backend_secret not in captured.err and backend_secret not in captured.out
+    assert "<redacted" in captured.err
+
+
+def test_bootstrap_mobileclip_encoder_verifies_and_rejects_tamper(tmp_path):
+    bootstrap = load("bootstrap_mobileclip_encoder")
+    ckpt_bytes = b"mobileclip-s0-fixture-weights"
+    init_bytes = b"__version__ = '1.0'\n"
+    contract = {
+        "encoder_ref": {
+            "checkpoint_relative_path": "checkpoints/mobileclip_s0.pt",
+            "checkpoint_sha256": hashlib.sha256(ckpt_bytes).hexdigest(),
+            "code_repository": "https://github.com/apple-aiml-research/ml-mobileclip",
+            "code_revision": "48faa0fea4b08d74188b3841771aca6ff2c92852",
+            "source": "https://huggingface.co/apple/MobileCLIP-S0",
+            "source_revision": "71aa3e13dda93115871afbd017336535ba29886c",
+        },
+        "vendor_source_sha256": {
+            "mobileclip/__init__.py": hashlib.sha256(init_bytes).hexdigest(),
+        },
+    }
+    target = tmp_path / "mobileclip-dataset"
+    (target / "checkpoints").mkdir(parents=True)
+    (target / "checkpoints" / "mobileclip_s0.pt").write_bytes(ckpt_bytes)
+    pkg = target / "vendor" / "ml-mobileclip" / "mobileclip"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_bytes(init_bytes)
+    contract_path = tmp_path / "visual_feature_contract.json"
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+
+    result = bootstrap.ensure_encoder(target, contract_path, verify_only=True)
+    assert result["status"] == "verified" and result["vendor_files"] == 1
+
+    (pkg / "__init__.py").write_bytes(b"tampered\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        bootstrap.ensure_encoder(target, contract_path, verify_only=True)
+
+

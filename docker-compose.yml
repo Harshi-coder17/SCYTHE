@@ -41,6 +41,7 @@ x-backend-common: &backend-common
   volumes:
     - scythe_shared_scans:/shared/scans
     - ./containers/backend/models:/app/models:ro
+    - ./containers/backend/data:/app/data:ro
     - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
   # Python (FastAPI, Celery worker, Beat) requires read_only: false for runtime bytecode compilation
   # (__pycache__) across dynamic module loads and Celery Beat schedule database synchronization.
@@ -101,7 +102,7 @@ services:
       - nginx_local_certs:/etc/nginx/certs
     networks:
       scythe_net:
-        ipv4_address: ${SCYTHE_NGINX_IPV4:-172.24.0.10}
+        ipv4_address: ${SCYTHE_NGINX_IPV4:-172.24.0.250}
     depends_on:
       backend:
         condition: service_healthy
@@ -136,8 +137,9 @@ services:
     container_name: scythe_backend
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle
+      - scythe_bundle_v26:/opt/scythe/bundle:ro
       - ./containers/backend/models:/app/models:ro
+      - ./containers/backend/data:/app/data:ro
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
     command: >
       uvicorn main:app
@@ -146,7 +148,7 @@ services:
       --workers ${WORKER_COUNT:-2}
       --log-level info
       --proxy-headers
-      --forwarded-allow-ips=${SCYTHE_NGINX_IPV4:-172.24.0.10}
+      --forwarded-allow-ips=${SCYTHE_NGINX_IPV4:-172.24.0.250}
     expose:
       - "8000"
     healthcheck:
@@ -174,6 +176,8 @@ services:
       dockerfile: redis/Dockerfile
     image: scythe-redis:7.2-alpine-hardened
     user: "999"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
     command: >
       redis-server
       --save 60 1
@@ -188,7 +192,7 @@ services:
     expose:
       - "6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -206,6 +210,8 @@ services:
       dockerfile: redis/Dockerfile
     image: scythe-redis:7.2-alpine-hardened
     user: "999"
+    environment:
+      REDISCLI_AUTH: ${REDIS_SECURITY_PASSWORD:-${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}}
     command: >
       redis-server
       --save 60 1
@@ -220,7 +226,7 @@ services:
     expose:
       - "6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_SECURITY_PASSWORD:-${REDIS_PASSWORD}}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
     security_opt:
@@ -370,7 +376,7 @@ services:
       DOCKER_HOST: tcp://docker_socket_proxy:2375
       SANDBOX_NETWORK: scythe_sandbox_net
       SHARED_SCANS_VOLUME: scythe_shared_scans
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-scythe-sandbox@sha256:c10140e89411622b4c6331e440690d186f5b7c9f279cf1d88c589379763ac54c}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-scythe-sandbox@sha256:c048b100f0d21882385e809d11fca7ad7785934abc59ddceb6309da1722799d9}
       SANDBOX_RUNNER_SECRET: ${SANDBOX_RUNNER_SECRET:?SANDBOX_RUNNER_SECRET must be set in .env}
       MAX_CONCURRENT_DETONATIONS: "10"
     volumes:
@@ -549,10 +555,9 @@ services:
       start_period: 45s
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle
+      - scythe_bundle_v26:/opt/scythe/bundle:ro
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
-      - ${SHADOW_LIGHTGBM_HOST_DIR:-../lightgbm_dataset/fresh/artifacts/lightgbm_dev_v2_shadow_native_v1}:/opt/scythe/lightgbm_dev_v2_shadow_native_v1:ro
-      - ${SHADOW_MOBILECLIP_HOST_DIR:-../mobileclip-dataset}:/opt/scythe/mobileclip-dataset:ro
+      - ${MODEL_ENCODER_HOST_DIR:-../mobileclip-dataset}:/opt/scythe/mobileclip-dataset:ro
 
   # ---------------------------------------------------
   # 7. CELERY BEAT — Periodic Scheduler

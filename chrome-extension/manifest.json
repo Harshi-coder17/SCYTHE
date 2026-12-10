@@ -25,8 +25,10 @@
   "content_scripts": [
     {
       "matches": [
-        "http://*/*",
-        "https://*/*"
+        "https://localhost/dashboard/*",
+        "https://127.0.0.1/dashboard/*",
+        "http://localhost/dashboard/*",
+        "http://127.0.0.1/dashboard/*"
       ],
       "js": [
         "config.js",
@@ -40,6 +42,18 @@
         "https://*/*"
       ],
       "js": [
+        "bdr-main.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "config.js",
         "content.js",
         "bdr.js"
       ],
