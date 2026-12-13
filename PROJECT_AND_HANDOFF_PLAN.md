@@ -79,7 +79,16 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
 - **Checkpoint 3 Result (`2026-12-10`, PASSED ALL GATES):** Fixed `scripts/score_release_candidate.py` so `deep_url` (`scythe_fusion_v2`) falls back to `visual_available = 0` when `visual.component_detail == "near_uniform_image"` (matching runtime `tasks/model_inference.py`, `8 passed` in `test_score_release_candidate.py`), re-scored all `14,164` holdout predictions (`1h7m46s` in `/tmp`), and passed `scripts/model_release_evaluation.py` (`"passed": true, "verified": true, "blockers": []`):
   - **`quick_url` (`passed: true`):** ROC-AUC `0.99976`, PR-AUC `0.99940`, Recall `98.88%` (`2027/2050`, Wilson-95 lower `0.9832 >= 0.80`), FPR `0.397%` (`20/5032`, Wilson-95 upper `0.0061 <= 0.01`), Coverage `100%` (`0` unavailable), warm p95 `57.21 ms`.
   - **`deep_url` (`passed: true`):** ROC-AUC `0.99960`, PR-AUC `0.99922`, Recall `97.66%` (`2002/2050`, Wilson-95 lower `0.9691 >= 0.80`), FPR `0.060%` (`3/5032`, Wilson-95 upper `0.00175 <= 0.01`), Coverage `100%` (`0` unavailable), warm p95 `614.76 ms`.
-- **Where we stopped:** `candidate_fusion_v32` is **100% qualified** (`qual_eval/release_evaluation.json`), ready for packaging (`Step 3`), Docker activation (`Step 4`), and final verification (`Step 5`). Production `.env` still points to `candidate_fusion_v31` until Step 4.
+- **FINAL STATUS (`2026-12-14` — ALL STEPS COMPLETE & LIVE IN PRODUCTION STACK):**
+  - **Packaged:** `models/releases/candidate_fusion_v32` (`checksums_sha256: 313f26468391af59f5df7aadc6961f4269ff1d0848a03fd431fc3b2278b5309b`).
+  - **Activated in Docker:** Updated `.env` (`MODEL_RELEASE_HOST_DIR=./models/releases/candidate_fusion_v32`, `MODEL_RELEASE_CHECKSUMS_SHA256=313f2646...`), synced `scythe_bundle_v26` (`/opt/scythe/bundle`), restarted all 12 compose containers, and warmed `candidate_fusion_v32` in `scythe_celery_model_worker` (`warmed_paths: ["quick_url", "deep_url"]`, `5451.37 ms`).
+  - **Tests, Security & Azure Audit:** `ruff check containers scripts` (PASS), `check_sandbox_sync.py` (PASS), `security_scan.py --checks secrets sast deps` (`secrets: PASS`, `sast: PASS`, all 4 `requirements*.txt: PASS`), `backend` pytest (`358 passed, 3 skipped`), `sandbox` pytest (`21 passed`), `scripts` pytest (`174 passed, 1 skipped`), Azure (`scythe-harvester-vm` & `scythe-harvester-vm-2` `VM deallocated`, `0` `scythe-tmp-w-*` RGs).
+  - **Live `https://localhost:8443` E2E Verification (`candidate_fusion_v32`):**
+    - `https://example.com/` -> `risk_fusion_done`, `SAFE`
+    - `https://www.python.org/` -> `risk_fusion_done`, `SAFE` (`risk_score: 0.77`)
+    - `https://www.wikipedia.org/` -> `risk_fusion_done`, `SAFE` (`risk_score: 0.73`)
+    - `https://github.com/login` -> `risk_fusion_done`, `SAFE` (`risk_score: 12.69`, down from `99.65 HIGH`)
+    - `https://example.org/secure-login-verify-account/update-billing?token=abc123` -> `alert_pipeline_done`, `HIGH` (`risk_score: 98.86`, blocked at Stage 1)
 
 ---
 
