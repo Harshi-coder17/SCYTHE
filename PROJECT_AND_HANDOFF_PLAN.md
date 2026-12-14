@@ -89,6 +89,14 @@ Every production model bundle (`models/releases/candidate_fusion_v31/` etc.) is 
     - `https://www.wikipedia.org/` -> `risk_fusion_done`, `SAFE` (`risk_score: 0.73`)
     - `https://github.com/login` -> `risk_fusion_done`, `SAFE` (`risk_score: 12.69`, down from `99.65 HIGH`)
     - `https://example.org/secure-login-verify-account/update-billing?token=abc123` -> `alert_pipeline_done`, `HIGH` (`risk_score: 98.86`, blocked at Stage 1)
+  - **Full 8-Pillar V10 & Real-User Verification (`2026-12-14`):**
+    - **URLs & Stage-4 Multimodal Rescue:** `https://example.com/` (`quick: 2.38 SAFE`, `full: 5.77 SAFE`), `http://info.cern.ch/` (`quick: 56.85 SAFE`, `full: 62.99 SAFE`), `https://github.com/login` (`quick: 0.0 SAFE`, `full: 12.69 SAFE`), `https://news.ycombinator.com/` (`quick: 81.46 HIGH` -> `full: 10.80 SAFE`), `POST /api/scans/manual-url` (`python.org`: `17.16 complete`), and live OpenPhish `https://redtiger-secure-chase-com.mybcgam.com/web/auth/dashboard` (`CRITICAL 100.0`, `alert_pipeline_done`). Verified `ece_report.json` (`2000 B`), `consistency_report.json` (`2000 B`), and `risk_report.json` (`929 B`).
+    - **Auxiliary AI & Fallbacks:** `ai_engine.phishing_nlp` (`score: 65, High`), `malware_detector`, `ocr`, `near_uniform_image` blank-PNG fail-closed fallback (`status: unavailable`), and `extract_scythe_observations` verified directly in workers.
+    - **V10 Email 4-Task Chord:** `scripts/email_workflow_smoke.py` **PASSED `22 / 22` checks** (`final_status: email_scan_done`, attachment ClamAV, cross-user `403`/`404`).
+    - **V10 File Upload + ClamAV:** Clean `.txt` -> `Safe (0.0)`; harmless **EICAR** test string -> `file_scan_done`, `ClamAV: Malware Found: Eicar-Test-Signature` (`malware_detected: true`, `risk_score: 40, Low`).
+    - **Auth, IDOR & Logout Revocation:** Cross-user `GET /api/scans/{id}` & `/artifacts/*` returned `404`; `POST /api/auth/logout` (`204`) followed by `GET /api/scans` returned `401`.
+    - **Real-User Browser Walkthrough (`https://localhost:8443`):** Registered `browser_user_v32@scythe.local`, verified `index.html`, `dashboard.html`, `scan.html`, `email.html`, `report.html`, and `settings.html` rendered cleanly with **0 JS console errors**, submitted scans (`example.com` `2.38 SAFE`, `github.com/login` `0 SAFE`), and passed `node scripts/test_extension_auth.cjs`.
+    - **Encrypted DB Backup & Restore:** `scripts/verify_backup_restore.py` **PASSED** (`scythe_aes256gcm_v1`, `22,356,192` bytes, `4,551` scans, `283` users, disposable restore DB dropped cleanly).
 
 ---
 
