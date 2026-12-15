@@ -11,7 +11,7 @@ import uuid
 import argparse
 
 parser = argparse.ArgumentParser(description="SCYTHE E2E Integration Test Runner")
-parser.add_argument("--host", default=os.environ.get("SCYTHE_HOST", "https://localhost"), help="Target API host")
+parser.add_argument("--host", default=os.environ.get("SCYTHE_HOST", "https://localhost:8443"), help="Target API host")
 parser.add_argument("--email", default=os.environ.get("TEST_EMAIL", "analyst@test.com"), help="Test account email")
 parser.add_argument("--password", help="Test account password (will prompt if omitted)")
 parser.add_argument("--ca-bundle", default=os.environ.get("SSL_CERT_FILE"), help="Path to CA bundle for TLS verification")
@@ -89,7 +89,7 @@ try:
     scan_res = json.loads(scan_resp.read().decode())
     scan_id = str(uuid.UUID(scan_res['scan_id']))  # Validate server UUID
     job_id = scan_res['job_id']
-    print(f"    -> SUCCESS: Scan queued instantly!")
+    print("    -> SUCCESS: Scan queued instantly!")
     print(f"       Scan ID : {scan_id}")
     print(f"       Job ID  : {job_id}")
     print(f"       Status  : {scan_res['status']}")
@@ -120,7 +120,7 @@ for _ in range(MAX_POLL_SECONDS // POLL_INTERVAL):
     elapsed = int(time.time() - start_time)
     print(f"    [{elapsed:03d}s] Status: {current_status:<25} | score: {score:<6} | severity: {sev}")
 
-    if current_status == "risk_fusion_done":
+    if current_status in {"risk_fusion_done", "alert_pipeline_done", "blocked_by_cyberintel"}:
         print(f"\n[+] Pipeline completed successfully with final status: {current_status}")
         break
     elif current_status.endswith("_failed") or current_status.startswith("failed") or current_status in ["error", "risk_fusion_failed", "sandbox_analysis_failed"]:

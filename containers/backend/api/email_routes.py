@@ -15,6 +15,7 @@ from auth.dependencies import get_current_user
 from config import settings
 from database.database import get_db
 from database.models import Scan, User
+from websocket.websocket_manager import report_is_visible
 
 logger = logging.getLogger(__name__)
 email_router = APIRouter(prefix="/api/email", tags=["email"])
@@ -152,6 +153,8 @@ def _detail(email_id: str, db: Session, include_parsed: bool = False, scan_cache
             report = json.loads(canonical.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
+    if report is not None and not report_is_visible(scan.status if scan else None, report):
+        report = None
     result = {"email_id": email_id, "scan_id": scan_id, "status": scan.status if scan else "collected",
               "subject": metadata.get("subject"), "from_address": metadata.get("from_address"),
               "received_at": metadata.get("date"), "risk_report": report}

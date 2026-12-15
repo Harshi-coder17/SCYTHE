@@ -18,6 +18,7 @@ Security hardening:
 
 import json
 import hashlib
+import os
 import logging
 
 import redis
@@ -181,6 +182,34 @@ def run_quickscan(payload: QuickScanRequest, user, db) -> QuickScanResponse:
     db.add(scan)
     db.commit()
 
+    # Persist canonical quick-scan risk_report.json atomically so report.html
+    # and GET /api/scans/{scan_id} reflect the immediate verdict cleanly.
+    try:
+        scan_dir = os.path.join(settings.SHARED_DIR, str(scan.id))
+        os.makedirs(scan_dir, exist_ok=True)
+        quick_report = {
+            "scan_id": str(scan.id),
+            "scan_type": "quick",
+            "url": url,
+            "domain": domain,
+            "risk_score": risk_score,
+            "severity": risk_level.value,
+            "is_whitelisted": is_whitelisted,
+            "is_placeholder": is_placeholder,
+            "model_version": result.get("model_version") if not is_whitelisted and not cyberintel_blocked else None,
+            "contract_version": result.get("contract_version") if not is_whitelisted and not cyberintel_blocked else None,
+            "availability": result.get("availability") if not is_whitelisted and not cyberintel_blocked else "observed",
+            "reasons": reasons,
+            "explanations": reasons,
+        }
+        report_path = os.path.join(scan_dir, "risk_report.json")
+        tmp_path = report_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as rf:
+            json.dump(quick_report, rf, indent=2)
+        os.replace(tmp_path, report_path)
+    except OSError as exc:
+        logger.warning("[quickscan] Failed to write risk_report.json for %s: %s", scan.id, exc)
+
     # ── V8/V10: Alert pipeline dispatch from Quick Scan ──────────────────
     # Fire alert_pipeline_task for real (non-placeholder) HIGH/CRITICAL
     # findings. risk_fusion_task already does this for Stage 2 deep scans;
@@ -213,6 +242,7 @@ def run_quickscan(payload: QuickScanRequest, user, db) -> QuickScanResponse:
             )
 
     response = QuickScanResponse(
+        scan_id=str(scan.id),
         url=url,
         domain=domain,
         risk_level=risk_level,

@@ -137,7 +137,6 @@ services:
     container_name: scythe_backend
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle:ro
       - ./containers/backend/models:/app/models:ro
       - ./containers/backend/data:/app/data:ro
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
@@ -555,7 +554,6 @@ services:
       start_period: 45s
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle:ro
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
       - ${MODEL_ENCODER_HOST_DIR:-../mobileclip-dataset}:/opt/scythe/mobileclip-dataset:ro
 
@@ -758,9 +756,6 @@ volumes:
   scythe_shared_scans:
     driver: local
     name: scythe_shared_scans
-  scythe_bundle_v26:
-    external: true
-    name: scythe_bundle_v26
 
 # -------------------------------------------------------
 # NETWORKS

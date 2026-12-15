@@ -17,9 +17,12 @@ from services.model_features.scythe_observations import extract_scythe_observati
 
 
 def _get_bundle_dir():
-    candidate = Path("/opt/scythe/bundle")
-    if (candidate / "checksums.sha256").is_file():
-        return str(candidate)
+    configured = Path(settings.MODEL_RELEASE_BUNDLE_DIR)
+    if (configured / "checksums.sha256").is_file():
+        return str(configured)
+    fallback = Path("/opt/scythe/release")
+    if (fallback / "checksums.sha256").is_file():
+        return str(fallback)
     return settings.MODEL_RELEASE_BUNDLE_DIR
 
 

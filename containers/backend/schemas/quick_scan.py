@@ -48,6 +48,7 @@ class QuickScanRequest(BaseModel):
 
 class QuickScanResponse(BaseModel):
 
+    scan_id: Optional[str] = None
     url: str
     domain: str
     risk_level: RiskLevel

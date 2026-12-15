@@ -207,7 +207,8 @@ async def _async_query_google_safe_browsing(client: httpx.AsyncClient, target: s
     if not settings.GOOGLE_SAFE_BROWSING_API_KEY:
         return None
     try:
-        url = f"https://safebrowsing.googleapis.com/v4/threatMatches:find?key={settings.GOOGLE_SAFE_BROWSING_API_KEY}"
+        url = "https://safebrowsing.googleapis.com/v4/threatMatches:find"
+        headers = {"X-Goog-Api-Key": settings.GOOGLE_SAFE_BROWSING_API_KEY}
         payload = {
             "client": {"clientId": "scythe-scanner", "clientVersion": "1.0.0"},
             "threatInfo": {
@@ -217,7 +218,7 @@ async def _async_query_google_safe_browsing(client: httpx.AsyncClient, target: s
                 "threatEntries": [{"url": target}],
             },
         }
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, headers=headers, json=payload)
         if resp.status_code == 200:
             matches = resp.json().get("matches", [])
             return {
@@ -229,8 +230,8 @@ async def _async_query_google_safe_browsing(client: httpx.AsyncClient, target: s
             logger.warning("[cyberintel] Safe Browsing API error %d for %s", resp.status_code, target)
             return {"status": "error", "code": resp.status_code}
     except (httpx.TimeoutException, httpx.HTTPError) as e:
-        logger.warning("[cyberintel] Safe Browsing connection failed for %s: %s", target, e)
-        return {"status": "timeout_or_error", "detail": str(e)}
+        logger.warning("[cyberintel] Safe Browsing connection failed for %s: %s", target, type(e).__name__)
+        return {"status": "timeout_or_error", "detail": type(e).__name__}
 
 
 async def _async_query_urlscan(client: httpx.AsyncClient, domain: str) -> Optional[Dict[str, Any]]:

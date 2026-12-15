@@ -575,7 +575,7 @@ function wireButtons(tab) {
       const report = new URL("report.html", DASHBOARD_URL);
       report.searchParams.set("scan_id", result.scanId);
       chrome.tabs.create({ url: report.href });
-    } catch (error) { renderError(error.message, safeHostname(tab?.url || "")); }
+    } catch (error) { renderError(error.message, safeHostname(tab?.url || ""), tab?.url || ""); }
     finally { deepScanBtn.disabled = false; }
   });
 

@@ -133,20 +133,23 @@ function handleRuntimeMessage(message, sender, sendResponse) {
       const events = Array.isArray(message.events) ? message.events : [];
       if (events.length === 0) return false;
 
-      const existing = runtimeEvents.get(tabId) || { score: 0, indicators: [], reasons: "" };
+      (async () => {
+        await ensureSessionHydrated();
+        const existing = runtimeEvents.get(tabId) || { score: 0, indicators: [], reasons: "" };
 
-      events.forEach((ev) => {
-        if (!existing.indicators.includes(ev.event_type)) {
-          existing.indicators.push(ev.event_type);
-        }
-        existing.score = Math.min(100, existing.score + 8); // small bump per distinct event
-      });
+        events.forEach((ev) => {
+          if (!existing.indicators.includes(ev.event_type)) {
+            existing.indicators.push(ev.event_type);
+          }
+          existing.score = Math.min(100, existing.score + 8); // small bump per distinct event
+        });
 
-      existing.reasons = "Runtime behavioural analysis detected suspicious activity on this page.";
-      runtimeEvents.set(tabId, existing);
-      persistSessionMap("runtimeEvents", runtimeEvents);
+        existing.reasons = "Runtime behavioural analysis detected suspicious activity on this page.";
+        runtimeEvents.set(tabId, existing);
+        persistSessionMap("runtimeEvents", runtimeEvents);
 
-      console.debug("[SCYTHE] BDR_EVENTS merged for tab", tabId, existing);
+        console.debug("[SCYTHE] BDR_EVENTS merged for tab", tabId, existing);
+      })();
       return false;
     }
 
@@ -162,24 +165,27 @@ function handleRuntimeMessage(message, sender, sendResponse) {
         return false;
       }
 
-      const existing = runtimeEvents.get(tabId) || { score: 0, indicators: [], reasons: "" };
-      existing.score = 100;
-      if (!existing.indicators.includes(message.alert_type)) {
-        existing.indicators.push(message.alert_type);
-      }
-      existing.reasons = `Critical runtime threat detected: ${message.alert_type}`;
-      runtimeEvents.set(tabId, existing);
-      persistSessionMap("runtimeEvents", runtimeEvents);
+      (async () => {
+        await ensureSessionHydrated();
+        const existing = runtimeEvents.get(tabId) || { score: 0, indicators: [], reasons: "" };
+        existing.score = 100;
+        if (!existing.indicators.includes(message.alert_type)) {
+          existing.indicators.push(message.alert_type);
+        }
+        existing.reasons = `Critical runtime threat detected: ${message.alert_type}`;
+        runtimeEvents.set(tabId, existing);
+        persistSessionMap("runtimeEvents", runtimeEvents);
 
-      console.warn("[SCYTHE] BDR_CRITICAL on tab", tabId, message.alert_type, message.details);
+        console.warn("[SCYTHE] BDR_CRITICAL on tab", tabId, message.alert_type, message.details);
 
-      // Don't wait for the popup to be opened — block immediately.
-      blockTabWithWarning(tabId, tabUrl, {
-        riskScore: existing.score,
-        status: "Blocked",
-        reasons: existing.reasons,
-        indicators: existing.indicators,
-      });
+        // Don't wait for the popup to be opened — block immediately.
+        blockTabWithWarning(tabId, tabUrl, {
+          riskScore: existing.score,
+          status: "Blocked",
+          reasons: existing.reasons,
+          indicators: existing.indicators,
+        });
+      })();
       return false;
     }
 
@@ -228,6 +234,9 @@ function handleRuntimeMessage(message, sender, sendResponse) {
 
 async function handleGetScanResult(message, sender) {
   await ensureSessionHydrated();
+  if (!(await protectionEnabled())) {
+    return { riskScore: null, isPlaceholder: true, status: "Disabled", reasons: "Protection is disabled.", indicators: [] };
+  }
   const { tabId, url } = message;
 
   if (!url) {
@@ -606,12 +615,13 @@ async function startPulseAnimation(tabId, level) {
   }
 
   let frame = 0;
+  let totalFrames = 0;
   // Glow color depending on level
   const glowColor = level === "danger" ? "255,40,40" : "255,140,0";
 
   const intervalId = setInterval(() => {
-    // If tab is gone or dismissed, stop
-    if (pulseDismissed.get(tabId)) {
+    // If tab is gone, dismissed, or two pulse cycles completed (~4.8s), stop so SW can sleep
+    if (pulseDismissed.get(tabId) || ++totalFrames > 120) {
       stopPulseAnimation(tabId);
       setTabIcon(tabId, level); // keep correct icon, just no pulse
       return;
@@ -722,7 +732,8 @@ async function blockTabWithWarning(tabId, url, result) {
   // scan finishes — verify it still exists before touching it.
   try {
     const currentTab = await chrome.tabs.get(tabId);
-    if (currentTab.url !== url) return;
+    const activeOrPending = currentTab.pendingUrl || currentTab.url;
+    if (currentTab.url !== url && activeOrPending !== url) return;
   } catch {
     return; // tab is gone, nothing to block
   }

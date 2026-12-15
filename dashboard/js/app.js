@@ -227,15 +227,16 @@ function reportPage() {
     if (!uuid(value)) throw new Error("Enter a valid UUID scan ID.");
     const data = await request(`/scans/${value}`); remember(value);
     clearTimeout(polling);
-    const isTerminal = /alert_pipeline_done|failed|unavailable|complete/i.test(data.status || "") || Boolean(data.risk_report);
+    const isTerminal = /quick_scan_done|risk_fusion_done|file_scan_done|email_scan_done|alert_pipeline_done|blocked_by_cyberintel|failed|unavailable|complete|cancelled|expired/i.test(data.status || "") || Boolean(data.risk_report);
     if (!isTerminal && refreshCount < 60) {
       polling = setTimeout(() => { refreshCount += 1; guarded(load); }, 3000);
     }
     output.replaceChildren(node("p", `Status: ${data.status || "unavailable"}`, "badge"), node("p", data.url || "File scan"), verdict(data.risk_report || data), details(data));
-    if (!data.risk_report) output.append(node("p", "A final risk report is not available yet. Refresh while the scan is processing.", "muted"));
+    if (!data.risk_report && !isTerminal) output.append(node("p", "A final risk report is not available yet. Refresh while the scan is processing.", "muted"));
     evidence.replaceChildren(node("h2", "Available evidence"), node("p", "Select an artifact to retrieve it with your authenticated session. A missing artifact is reported explicitly.", "muted"));
     const actions = node("div", undefined, "actions");
-    artifacts.forEach(name => actions.append(button(name, () => guarded(async () => {
+    const visibleArtifacts = (data.status === "quick_scan_done" || data.risk_report?.scan_type === "file") ? ["risk_report.json"] : artifacts;
+    visibleArtifacts.forEach(name => actions.append(button(name, () => guarded(async () => {
       const blob = await request(`/scans/${value}/artifacts/${name}`, { blob: true });
       preview.replaceChildren(node("h2", name));
       if (name.endsWith(".png")) {
@@ -266,14 +267,16 @@ function emailPage() {
     (data.emails || []).forEach(email => {
       const card = node("div", undefined, "card"); card.append(node("h2", email.subject || "No subject"), node("p", email.from_address || "Sender unavailable"), node("p", `Status: ${email.status || "unavailable"}`));
       if (email.risk_report) card.append(verdict(email.risk_report));
-      card.append(button("View recorded evidence", () => guarded(async () => {
+      const cardActions = node("div", undefined, "actions");
+      cardActions.append(button("View recorded evidence", () => guarded(async () => {
         const detail = await request(`/email/${encodeURIComponent(email.email_id)}`); card.append(details(detail, "Email evidence"));
       })));
-      card.append(button("Investigate", () => guarded(async () => {
+      cardActions.append(button("Investigate", () => guarded(async () => {
         const result = await request("/email/investigate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email_id: email.email_id }) });
         notice(`Investigation queued: ${result.email_id}. Refresh to inspect completion.`);
       })));
-      if (email.scan_id && uuid(email.scan_id)) card.append(reportLink(email.scan_id));
+      if (email.scan_id && uuid(email.scan_id)) cardActions.append(reportLink(email.scan_id));
+      card.append(cardActions);
       output.append(card);
     });
   }
@@ -283,7 +286,8 @@ function settingsPage() {
   heading("Local settings", "The dashboard uses this HTTPS origin. Operational policies and model configuration are managed on the server.");
   app.append(node("p", `API origin: ${location.origin}`));
   app.append(node("p", "Authentication is kept in this tab's session storage. No security policy or incident threshold is changed by this page.", "muted"));
-  app.append(button("Connect signed-in browser extension", () => {
+  const actions = node("div", undefined, "actions");
+  actions.append(button("Connect signed-in browser extension", () => {
     if (!token()) { notice("Sign in first.", true); return; }
     let acknowledged = false;
     const listener = event => {
@@ -294,7 +298,7 @@ function settingsPage() {
     window.postMessage({ type: "SCYTHE_AUTH_CONNECT", token: token(), email: sessionStorage.getItem("scythe_email") }, location.origin);
     setTimeout(() => { window.removeEventListener("message", listener); if (!acknowledged) notice("No extension acknowledgement. Install or reload the extension, and configure its origin to match this page.", true); }, 2000);
   }));
-  app.append(button("Sign out and revoke token", () => guarded(async () => {
+  actions.append(button("Sign out and revoke token", () => guarded(async () => {
     try {
       await request("/auth/logout", { method: "POST" });
       notice("Signed out; the server token was revoked.");
@@ -302,6 +306,7 @@ function settingsPage() {
       clearSession();
     }
   })));
+  app.append(actions);
 }
 // Retire persistent dashboard credentials from the previous mock prototype.
 localStorage.removeItem(TOKEN_KEY);

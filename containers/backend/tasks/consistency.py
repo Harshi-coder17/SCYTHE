@@ -41,8 +41,6 @@ _PROTECTED_OR_FINAL_STATUSES = {
     "expired",
     "failed_timeout",
     "blocked_by_cyberintel",
-    "sandbox_malware_detected",
-    "sandbox_scan_unavailable",
     "risk_fusion_done",
     "risk_fusion_failed",
     "alert_pipeline_running",

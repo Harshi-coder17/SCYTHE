@@ -153,6 +153,11 @@ def db_backup_task(self, retention_days: int = 7) -> dict:
         raise self.retry(exc=exc)
     except Exception as exc:
         logger.exception("[db_backup] Unexpected error executing pg_dump")
+        if os.path.exists(dump_path):
+            try:
+                os.remove(dump_path)
+            except OSError:
+                pass
         raise self.retry(exc=exc)
     finally:
         if pgpass_path and os.path.exists(pgpass_path):

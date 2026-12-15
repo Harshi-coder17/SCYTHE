@@ -158,7 +158,7 @@ def _severity_label(score: float) -> str:
 def _cache_key(file_hash: str, extension: str) -> str:
     # The static score depends on both bytes and extension. The new namespace
     # also invalidates legacy verdicts created before strict AV error handling.
-    return f"filescan:v2:{file_hash}:{extension or '<none>'}"
+    return f"filescan:v3:{file_hash}:{extension or '<none>'}"
 
 
 # ---------------------------------------------------------------------------
@@ -273,7 +273,7 @@ def run_manual_file_scan(
             raise HTTPException(status_code=503, detail="Anti-malware scanner unavailable; the file could not be verified.")
         if is_clean is False:
             malware_detected = True
-            risk_score = min(risk_score + 40, 100)
+            risk_score = 100.0
             static_result["findings"].append(f"ClamAV: {av_detail}")
             severity = _severity_label(risk_score)
     except HTTPException:
@@ -341,7 +341,13 @@ def _persist_local_report(result: dict) -> None:
     from tasks import validate_scan_id
     scan_id = result["scan_id"]
     validate_scan_id(scan_id)
-    result.update(is_placeholder=True, heuristic_only=True, automatic_decision=False, score_type="static_heuristic")
+    is_confirmed_malware = bool(result.get("malware_detected"))
+    result.update(
+        is_placeholder=not is_confirmed_malware,
+        heuristic_only=not is_confirmed_malware,
+        automatic_decision=is_confirmed_malware,
+        score_type="clamav_confirmed" if is_confirmed_malware else "static_heuristic",
+    )
     directory = Path(_SHARED_DIR) / scan_id
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "risk_report.json"

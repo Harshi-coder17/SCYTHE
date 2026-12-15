@@ -154,7 +154,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
-MAX_BODY_SIZE = 50 * 1024 * 1024  # 50MB max body size (M15)
+MAX_BODY_SIZE = 55 * 1024 * 1024  # 55MB max body size (aligned with nginx 55M for 50MB uploads)
 
 
 class _BodyTooLargeError(Exception):
@@ -355,7 +355,7 @@ async def ws_scan(websocket: WebSocket, scan_id: str):
     except WebSocketDisconnect:
         pass
     finally:
-        websocket_manager.disconnect_browser(scan_id)
+        websocket_manager.disconnect_browser(scan_id, websocket)
 
 
 @app.websocket("/ws/user/{user_id}")

@@ -114,16 +114,21 @@ def email_consistency_task(self, results, email_id: str):
         raise ValueError("Email has no authenticated scan ownership binding")
     from services.diagnostic_reports import save_report
     attachment_unavailable = attach.get("av_available") is False
+    confirmed_malware = (not attachment_unavailable) and (
+        bool(attach.get("malware_detected")) or attach.get("score") == 100
+    )
     final_report = {
         **consistency_report_data,
         "scan_type": "email", "status": "unavailable" if attachment_unavailable else "complete", "email_id": email_id,
-        "risk_score": None, "severity": "UNKNOWN", "availability": "evidence_unavailable" if attachment_unavailable else "model_unavailable",
+        "risk_score": 100 if confirmed_malware else None,
+        "severity": "Critical" if confirmed_malware else "UNKNOWN",
+        "availability": "evidence_unavailable" if attachment_unavailable else ("available" if confirmed_malware else "model_unavailable"),
         "attachment_av_available": attach.get("av_available"),
         "heuristic_score": consistency_report_data.get("overall_score"),
         "heuristic_severity": consistency_report_data.get("overall_severity"),
         "findings": consistency_report_data.get("all_reasons", []),
         "feature_availability": {"header": bool(header), "url": bool(url), "attachment": bool(attach), "content": bool(content)},
-        "is_placeholder": True, "heuristic_only": True, "automatic_decision": False,
+        "is_placeholder": not confirmed_malware, "heuristic_only": not confirmed_malware, "automatic_decision": confirmed_malware,
     }
     # Verify scan ownership before publishing any report or broadcasting.
     from database.database import get_db_session

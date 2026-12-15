@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 
 _SHARED_DIR: str = getattr(settings, "EMAIL_SHARED_DIR", "/shared/scans")
 
-# Maximum individual attachment size we'll write to disk (10 MB)
-_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Maximum individual attachment size we'll write to disk (25 MB, aligned with parser)
+_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------

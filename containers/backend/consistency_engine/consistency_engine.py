@@ -51,16 +51,18 @@ WEIGHTS = {
 class ConsistencyEngine:
 
     def compare_screenshots(self, browser_png_path: str, sandbox_png_path: str) -> dict:
+        failed = False
         try:
             similarity = self._compare_images(browser_png_path, sandbox_png_path)
         except Exception:
             logger.exception("Screenshot comparison failed")
             similarity = 0.0
+            failed = True
 
         return {
             "similarity": float(similarity),
             "method": "phash" if _HAS_IMAGEHASH else "pixel_diff",
-            "indeterminate": False,  # screenshots are always real captured pixels, never placeholder
+            "indeterminate": failed,
         }
 
     def _compare_images(self, path_a: str, path_b: str) -> float:

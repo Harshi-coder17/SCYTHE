@@ -13,10 +13,25 @@ from urllib.parse import urlparse
 import urllib.request
 import urllib.error
 
+from services.model_features.url_features import normalize_url
+
 logger = logging.getLogger(__name__)
 
 URLHAUS_RECENT_CSV = "https://urlhaus.abuse.ch/downloads/csv_recent/"
 OPENPHISH_COMMUNITY_FEED = "https://openphish.com/feed.txt"
+_MAX_FEED_BYTES = 16 * 1024 * 1024
+
+# Shared UGC / PaaS / allowlisted hosts that must NOT receive domain-wide Tier-0 blocks
+_SHARED_HOST_EXCLUSIONS = frozenset({
+    "github.com", "githubusercontent.com", "gist.github.com", "gitlab.com",
+    "google.com", "docs.google.com", "drive.google.com", "sites.google.com",
+    "storage.googleapis.com", "firebasestorage.googleapis.com",
+    "microsoft.com", "onedrive.live.com", "sharepoint.com", "office.com",
+    "amazonaws.com", "s3.amazonaws.com", "cloudfront.net", "azurewebsites.net",
+    "vercel.app", "netlify.app", "pages.dev", "workers.dev", "herokuapp.com",
+    "blogspot.com", "wordpress.com", "weebly.com", "wixsite.com", "square.site",
+    "webflow.io", "onrender.com", "duckdns.org", "bit.ly", "t.co", "tinyurl.com",
+})
 
 # Default TTL: 24 hours (86,400 seconds)
 DEFAULT_FEED_TTL = 86400
@@ -30,8 +45,15 @@ def _extract_domain(url: str) -> str:
         return ""
 
 
+def _is_shared_or_ugc_domain(domain: str) -> bool:
+    if not domain:
+        return True
+    return any(domain == excl or domain.endswith(f".{excl}") for excl in _SHARED_HOST_EXCLUSIONS)
+
+
 def hash_url(url: str) -> str:
-    return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+    canon = normalize_url(url.strip()) or url.strip()
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 def ingest_url(redis_client, url: str, source: str, ttl: int = DEFAULT_FEED_TTL) -> bool:
@@ -55,7 +77,7 @@ def ingest_url(redis_client, url: str, source: str, ttl: int = DEFAULT_FEED_TTL)
 
     pipe = redis_client.pipeline()
     pipe.setex(f"threat_feed:url:{url_h}", ttl, payload)
-    if domain and "." in domain:
+    if domain and "." in domain and not _is_shared_or_ugc_domain(domain):
         pipe.setex(f"threat_feed:domain:{domain}", ttl, payload)
     pipe.execute()
     return True
@@ -72,7 +94,7 @@ def fetch_urlhaus_recent(limit: int = 2000) -> list[str]:
         if not URLHAUS_RECENT_CSV.startswith("https://"):
             raise ValueError("URLhaus feed must use HTTPS")
         with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
-            content = resp.read().decode("utf-8", errors="ignore")
+            content = resp.read(_MAX_FEED_BYTES).decode("utf-8", errors="ignore")
             for line in content.splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
@@ -85,8 +107,13 @@ def fetch_urlhaus_recent(limit: int = 2000) -> list[str]:
                         urls.append(u)
                         if len(urls) >= limit:
                             break
+    except urllib.error.HTTPError as exc:
+        if exc.code == 410:
+            logger.info("[threat_feeds] URLhaus legacy CSV feed retired (HTTP 410); skipping")
+        else:
+            logger.warning("[threat_feeds] URLhaus fetch failed or offline: HTTP %s", exc.code)
     except Exception as exc:
-        logger.warning("[threat_feeds] URLhaus fetch failed or offline: %s", exc)
+        logger.warning("[threat_feeds] URLhaus fetch failed or offline: %s", type(exc).__name__)
     return urls
 
 
@@ -101,7 +128,7 @@ def fetch_openphish_recent(limit: int = 2000) -> list[str]:
         if not OPENPHISH_COMMUNITY_FEED.startswith("https://"):
             raise ValueError("OpenPhish feed must use HTTPS")
         with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
-            content = resp.read().decode("utf-8", errors="ignore")
+            content = resp.read(_MAX_FEED_BYTES).decode("utf-8", errors="ignore")
             for line in content.splitlines():
                 line = line.strip()
                 if line.startswith(("http://", "https://")):
@@ -154,7 +181,7 @@ def query_threat_feed(redis_client, url: str) -> tuple[bool, str, dict]:
             return True, "Known threat indicator in active threat intelligence cache", {}
 
     domain = _extract_domain(clean_url)
-    if domain:
+    if domain and not _is_shared_or_ugc_domain(domain):
         raw_dom = redis_client.get(f"threat_feed:domain:{domain}")
         if raw_dom:
             try:

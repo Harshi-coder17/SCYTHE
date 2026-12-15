@@ -151,15 +151,6 @@ document.addEventListener('contextmenu', (e) => {
   }
 }, true);
 
-// Devtools-detection trick: measure timing delta without unconditional debugger pauses
-(function detectDevtoolsTrap() {
-  const start = performance.now();
-  const elapsed = performance.now() - start;
-  if (elapsed > 100) {
-    queueEvent('devtools_trap_detected', { elapsed_ms: Math.round(elapsed) });
-  }
-})();
-
 // ── (e) Invisible/offscreen "autofill bait" fields ───────────────
 function auditAutofillBait() {
   if (pageIsTrusted()) return;

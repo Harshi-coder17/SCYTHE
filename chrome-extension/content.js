@@ -156,7 +156,7 @@ if (hiddenInputs.length >= 5) {
 // 7. Full Screen Overlay
 // -------------------------
 
-document.querySelectorAll("*").forEach(el => {
+document.querySelectorAll("div, section, form, iframe, main, aside").forEach(el => {
 
     const style = window.getComputedStyle(el);
 

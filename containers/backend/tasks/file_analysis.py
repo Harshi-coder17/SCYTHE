@@ -117,14 +117,21 @@ def file_consistency_task(results, scan_id):
         findings.append("Payload changed after upload; result unavailable")
     if not av["available"]:
         findings.append("Anti-malware scanner unavailable; file could not be verified")
-    score = min(100, static["score"] + by_stage["content"]["score"] + (40 if av["malware_detected"] else 0)) if available else None
+    score = (
+        100 if av["malware_detected"]
+        else min(100, static["score"] + by_stage["content"]["score"])
+    ) if available else None
+    is_confirmed_malware = bool(available and av["malware_detected"])
     result = {"scan_type": "file", "scan_id": scan_id, "file_id": scan_id, "filename": metadata["filename"],
               "sha256": metadata["sha256"], "size_bytes": metadata["size"], "status": "complete" if available else "unavailable",
               "risk_score": score, "severity": _severity_label(score) if score is not None else "UNKNOWN",
               "findings": findings, "av_detail": av["detail"], "malware_detected": av["malware_detected"],
-              "extension": static["extension"], "cached": False, "score_type": "static_heuristic", "pipeline_version": "file_static_v10_v1",
-              "availability": "available" if available else "unavailable", "is_placeholder": True,
-              "heuristic_only": True, "automatic_decision": False}
+              "extension": static["extension"], "cached": False,
+              "score_type": "clamav_confirmed" if is_confirmed_malware else "static_heuristic",
+              "pipeline_version": "file_static_v10_v1",
+              "availability": "available" if available else "unavailable",
+              "is_placeholder": not is_confirmed_malware,
+              "heuristic_only": not is_confirmed_malware, "automatic_decision": is_confirmed_malware}
     _save(directory, "file_consistency.json", {"integrity": by_stage["hash"]["integrity"], "findings": findings})
     if not save_report(scan_id, result, "file_scan_done" if available else "file_scan_unavailable", owner_user_id=metadata["owner_user_id"]):
         return scan_id

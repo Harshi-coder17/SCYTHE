@@ -9,6 +9,7 @@ Authentication endpoints: register and login.
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jwt.exceptions import PyJWTError as JWTError
@@ -176,7 +177,12 @@ def register(
         is_verified=False,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.info("Concurrent registration race handled cleanly (returning 202)")
+        return UserRegisterAcceptedResponse()
     db.refresh(user)
     logger.info("New user registered: %s", email)
 
