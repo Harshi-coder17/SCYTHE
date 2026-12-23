@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURE_CONTRACT_PATH = Path(__file__).parent / "fixtures" / "scythe_fusion_v2_feature_contract.json"
 SCRIPT_PATH = REPO_ROOT / "scripts" / "azure_train_orchestrator.py"
 SPEC = importlib.util.spec_from_file_location("azure_train_orchestrator", SCRIPT_PATH)
 orch = importlib.util.module_from_spec(SPEC)
@@ -336,7 +337,7 @@ def test_observations_and_consolidate_verify_contracts(tmp_path):
         tf.add(shard_stage / "embeddings", arcname="embeddings")
         tf.add(telem_path, arcname="telemetry.jsonl")
 
-    summary = orch.consolidate_and_verify_shards([tar_path], out_dir, flt)
+    summary = orch.consolidate_and_verify_shards([tar_path], out_dir, flt, contract_path=FIXTURE_CONTRACT_PATH)
     assert summary["total_records"] == 1
     assert summary["benign_records"] == 1
     assert summary["holdout_overlap_count"] == 0
@@ -345,7 +346,7 @@ def test_observations_and_consolidate_verify_contracts(tmp_path):
 
     empty_tar = tmp_path / "empty_shard.tar.gz"
     empty_tar.write_bytes(b"")
-    summary2 = orch.consolidate_and_verify_shards([empty_tar, tar_path], out_dir, flt)
+    summary2 = orch.consolidate_and_verify_shards([empty_tar, tar_path], out_dir, flt, contract_path=FIXTURE_CONTRACT_PATH)
     assert summary2["total_records"] == 1
 
 
@@ -427,10 +428,17 @@ def test_reextract_salvaged_records_filters_holdout_and_validates_embeddings(tmp
         return (vec / np.linalg.norm(vec)).astype(np.float32)
 
     out_dir = tmp_path / "salvaged_reextracted"
+    vis_contract_path = tmp_path / "visual_feature_contract.json"
+    vis_contract_path.write_text(
+        json.dumps({"version": "paired_visual_head_v3", "selected_representation": "three_crop_mean"}),
+        encoding="utf-8",
+    )
     summary = orch.reextract_salvaged_records(
         salvage_dir,
         out_dir,
         flt,
+        contract_path=FIXTURE_CONTRACT_PATH,
+        visual_contract_path=vis_contract_path,
         encode_fn=fake_encode,
     )
     assert summary["total_records"] == 1
@@ -447,7 +455,7 @@ def test_reextract_salvaged_records_filters_holdout_and_validates_embeddings(tmp
 def test_validate_training_record_rejects_domain_and_sha_mismatch(tmp_path):
     holdout_path, excl_path, _ = _make_holdout_fixture(tmp_path)
     flt = orch.HoldoutExclusionFilter.from_files(holdout_path, excl_path)
-    contract = json.loads(orch.DEFAULT_FEATURE_CONTRACT_PATH.read_text(encoding="utf-8"))
+    contract = json.loads(FIXTURE_CONTRACT_PATH.read_text(encoding="utf-8"))
 
     img_path = tmp_path / "images" / "test.png"
     sha = _make_textured_png(img_path)
@@ -690,6 +698,7 @@ def test_consolidate_and_verify_shards_rejects_outside_allowed_buckets(tmp_path)
         [tar_path],
         out_dir,
         flt,
+        contract_path=FIXTURE_CONTRACT_PATH,
         allowed_buckets=orch.TRAINING_PARTITION_BUCKETS,
     )
     assert summary["total_records"] == 1

@@ -35,6 +35,12 @@ IGNORED_VULNERABILITIES = (
     # CVE-2026-129300 / GHSA-xhrq-2mqv-q8wx: mail-parser Received-header date OverflowError;
     # same outer exception handler applies; parse failure is caught and recorded, not silently dropped.
     "CVE-2026-129300", "GHSA-xhrq-2mqv-q8wx",
+    # CVE-2026-92786: lightgbm <=4.7.0 (no upstream fix yet) out-of-bounds write during SHAP pred_contrib on
+    # crafted text model files; SCYTHE pins every model via SHA-256 checksums and never calls pred_contrib.
+    "CVE-2026-92786",
+    # CVE-2026-137940: pillow 13.0.0 (no upstream fix yet) ImageMath INT32_MIN / -1 crash on crafted mode-I TIFF;
+    # SCYTHE never uses ImageMath and rejects TIFF in ALLOWED_IMAGE_FORMATS.
+    "CVE-2026-137940",
 )
 
 

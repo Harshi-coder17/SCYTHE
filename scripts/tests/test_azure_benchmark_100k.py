@@ -171,7 +171,7 @@ def test_score_100k_quick_reads_url_feature_contract_dynamically(tmp_path, monke
     (bench_dir / "train_domains.json").write_text("[]", encoding="utf-8")
 
     base_fc = json.loads(
-        (REPO_ROOT / "models" / "releases" / "candidate_fusion_v32" / "feature_contract.json").read_text(
+        (Path(__file__).parent / "fixtures" / "scythe_fusion_v2_feature_contract.json").read_text(
             encoding="utf-8"
         )
     )

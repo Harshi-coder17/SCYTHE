@@ -289,7 +289,6 @@ SCYTHE/
 │   └── vendor/                         # Hardened Redis image
 │
 ├── docs/
-│   ├── AUDIT_PLAN_V10_PRODUCTION.md    # V10 production audit & release-gate plan
 │   ├── BENCHMARK_100K_V32_REPORT.md    # 100K + 500-live v32 baseline report
 │   ├── benchmark_100k_v32_results.json
 │   └── benchmark_100k_v33_results.json

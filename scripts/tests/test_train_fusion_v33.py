@@ -154,7 +154,7 @@ def test_official_brand_domains_cover_all_42_brands_without_naive_errors():
 
 def test_monotone_constraints_shape_and_v4_bundle_contract(tmp_path):
     base_fc = json.loads(
-        (REPO_ROOT / "models" / "releases" / "candidate_fusion_v32" / "feature_contract.json").read_text(
+        (Path(__file__).parent / "fixtures" / "scythe_fusion_v2_feature_contract.json").read_text(
             encoding="utf-8"
         )
     )
@@ -316,7 +316,7 @@ def test_preflight_oof_check_flags_skew_and_passes_calibrated():
             return np.array([self._fn(float(row[0]), None if np.isnan(row[1]) else float(row[1])) for row in mat])
 
     base_fc = json.loads(
-        (REPO_ROOT / "models" / "releases" / "candidate_fusion_v32" / "feature_contract.json").read_text(
+        (Path(__file__).parent / "fixtures" / "scythe_fusion_v2_feature_contract.json").read_text(
             encoding="utf-8"
         )
     )

@@ -1,0 +1,479 @@
+{
+  "categorical_mapping": {
+    "ip_hosting_type": {
+      "cdn": 1,
+      "cloud": 2,
+      "datacenter": 3,
+      "hosting": 5,
+      "isp": 6,
+      "other": 7,
+      "residential": 4
+    }
+  },
+  "components_by_path": {
+    "deep_url": {
+      "url": {
+        "artifact_file": "url_classifier.txt",
+        "artifact_sha256": "89b5ca8c8e65592a03c5a44aef601d601528a1ffa82a4c59e495d8f463eae19a",
+        "contract_file": "url_feature_contract.json",
+        "contract_sha256": "2b1df137b6c9d0054443cddfe3fc80780a293ba3f2cb5b25ae5a28f6efcee337",
+        "model_version": "url_classifier_v32",
+        "support_files": []
+      },
+      "visual": {
+        "artifact_file": "visual_classifier.json",
+        "artifact_sha256": "659822ef659ad322a00ae38435d30cf8561eb0ce56e65223e1f4954a429ded39",
+        "contract_file": "visual_feature_contract.json",
+        "contract_sha256": "c2510dc37b25614e67ddfde4c19e2cefc618b96ca01b533513c6ee0d0d39022d",
+        "model_version": "paired_visual_head_v3"
+      }
+    },
+    "quick_url": {
+      "url": {
+        "artifact_file": "url_classifier.txt",
+        "artifact_sha256": "89b5ca8c8e65592a03c5a44aef601d601528a1ffa82a4c59e495d8f463eae19a",
+        "contract_file": "url_feature_contract.json",
+        "contract_sha256": "2b1df137b6c9d0054443cddfe3fc80780a293ba3f2cb5b25ae5a28f6efcee337",
+        "model_version": "url_classifier_v32",
+        "support_files": []
+      }
+    }
+  },
+  "contract_version": "scythe_fusion_v2",
+  "evidence_max_age_seconds": 3600,
+  "excluded_predictors": {
+    "favicon_hash": "Pivot evidence, not a fusion predictor in v1.",
+    "internetdb_ports": "Pivot evidence, not a fusion predictor in v1.",
+    "internetdb_vulns": "Pivot evidence, not a fusion predictor in v1.",
+    "is_bogon_space": "Pivot evidence, not a fusion predictor in v1.",
+    "passive_dns_first_seen": "Pivot evidence, not a fusion predictor in v1.",
+    "threat_feed_source_count": "Label-feed membership can reveal the target; retained as evidence only."
+  },
+  "features": [
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "url_probability",
+      "nullable": false,
+      "path": "components.url_probability",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "visual_probability",
+      "nullable": true,
+      "path": "components.visual_probability",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "visual_available",
+      "nullable": false,
+      "path": "components.visual_available",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "brand_homoglyph_detected",
+      "nullable": true,
+      "path": "scythe.brand_homoglyph_detected",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "brand_homoglyph_detected_available",
+      "nullable": false,
+      "path": "scythe.brand_homoglyph_detected_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": null,
+      "name": "domain_expiration_duration_days",
+      "nullable": true,
+      "path": "scythe.domain_expiration_duration_days",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "domain_expiration_duration_days_available",
+      "nullable": false,
+      "path": "scythe.domain_expiration_duration_days_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "corporate_lookalike_distance",
+      "nullable": true,
+      "path": "scythe.corporate_lookalike_distance",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "corporate_lookalike_distance_available",
+      "nullable": false,
+      "path": "scythe.corporate_lookalike_distance_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "hosting_provider_abuse_history",
+      "nullable": true,
+      "path": "scythe.hosting_provider_abuse_history",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "hosting_provider_abuse_history_available",
+      "nullable": false,
+      "path": "scythe.hosting_provider_abuse_history_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "open_threat_exchange_pulse_count",
+      "nullable": true,
+      "path": "scythe.open_threat_exchange_pulse_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "open_threat_exchange_pulse_count_available",
+      "nullable": false,
+      "path": "scythe.open_threat_exchange_pulse_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "url_shortener_used",
+      "nullable": true,
+      "path": "scythe.url_shortener_used",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "url_shortener_used_available",
+      "nullable": false,
+      "path": "scythe.url_shortener_used_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "certificate_transparency_velocity",
+      "nullable": true,
+      "path": "scythe.certificate_transparency_velocity",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "certificate_transparency_velocity_available",
+      "nullable": false,
+      "path": "scythe.certificate_transparency_velocity_available",
+      "type": "number"
+    },
+    {
+      "maximum": 7,
+      "minimum": 1,
+      "name": "ip_hosting_type",
+      "nullable": true,
+      "path": "scythe.ip_hosting_type",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "ip_hosting_type_available",
+      "nullable": false,
+      "path": "scythe.ip_hosting_type_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "browser_dom_form_count",
+      "nullable": true,
+      "path": "scan_signals.browser_dom_form_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "browser_dom_form_count_available",
+      "nullable": false,
+      "path": "scan_signals.browser_dom_form_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "browser_dom_script_count",
+      "nullable": true,
+      "path": "scan_signals.browser_dom_script_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "browser_dom_script_count_available",
+      "nullable": false,
+      "path": "scan_signals.browser_dom_script_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "browser_dom_link_count",
+      "nullable": true,
+      "path": "scan_signals.browser_dom_link_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "browser_dom_link_count_available",
+      "nullable": false,
+      "path": "scan_signals.browser_dom_link_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "sandbox_password_field_count",
+      "nullable": true,
+      "path": "scan_signals.sandbox_password_field_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "sandbox_password_field_count_available",
+      "nullable": false,
+      "path": "scan_signals.sandbox_password_field_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": null,
+      "minimum": 0,
+      "name": "sandbox_cross_domain_form_count",
+      "nullable": true,
+      "path": "scan_signals.sandbox_cross_domain_form_count",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "sandbox_cross_domain_form_count_available",
+      "nullable": false,
+      "path": "scan_signals.sandbox_cross_domain_form_count_available",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "consistency_score",
+      "nullable": true,
+      "path": "scan_signals.consistency_score",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "consistency_score_available",
+      "nullable": false,
+      "path": "scan_signals.consistency_score_available",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "consistency_cloaking_suspected",
+      "nullable": true,
+      "path": "scan_signals.consistency_cloaking_suspected",
+      "type": "number"
+    },
+    {
+      "maximum": 1,
+      "minimum": 0,
+      "name": "consistency_cloaking_suspected_available",
+      "nullable": false,
+      "path": "scan_signals.consistency_cloaking_suspected_available",
+      "type": "number"
+    }
+  ],
+  "fusion_by_path": {
+    "deep_url": {
+      "artifact_file": "deep_classifier.txt",
+      "artifact_sha256": "1eb6f83c628aef4fa41873ec5891e3027044a7345319009094ca5d8c7d88529a",
+      "deployment_threshold": true,
+      "feature_contract_version": "scythe_fusion_v2",
+      "feature_order": [
+        "url_probability",
+        "visual_probability",
+        "visual_available",
+        "brand_homoglyph_detected",
+        "brand_homoglyph_detected_available",
+        "domain_expiration_duration_days",
+        "domain_expiration_duration_days_available",
+        "corporate_lookalike_distance",
+        "corporate_lookalike_distance_available",
+        "hosting_provider_abuse_history",
+        "hosting_provider_abuse_history_available",
+        "open_threat_exchange_pulse_count",
+        "open_threat_exchange_pulse_count_available",
+        "url_shortener_used",
+        "url_shortener_used_available",
+        "certificate_transparency_velocity",
+        "certificate_transparency_velocity_available",
+        "ip_hosting_type",
+        "ip_hosting_type_available",
+        "browser_dom_form_count",
+        "browser_dom_form_count_available",
+        "browser_dom_script_count",
+        "browser_dom_script_count_available",
+        "browser_dom_link_count",
+        "browser_dom_link_count_available",
+        "sandbox_password_field_count",
+        "sandbox_password_field_count_available",
+        "sandbox_cross_domain_form_count",
+        "sandbox_cross_domain_form_count_available",
+        "consistency_score",
+        "consistency_score_available",
+        "consistency_cloaking_suspected",
+        "consistency_cloaking_suspected_available"
+      ],
+      "model_version": "scythe_fusion_v2",
+      "threshold": 0.820899470899471,
+      "threshold_policy": "validation_max_recall_with_95pct_wilson_fpr_upper_le_0.01"
+    },
+    "quick_url": {
+      "artifact_file": "quick_classifier.txt",
+      "artifact_sha256": "6789af4119f460d6a423543bfb9b9be79eb9a9a52e90a5b90d9105ae6b2ec0c5",
+      "deployment_threshold": true,
+      "feature_contract_version": "scythe_fusion_v2",
+      "feature_order": [
+        "url_probability",
+        "visual_probability",
+        "visual_available",
+        "brand_homoglyph_detected",
+        "brand_homoglyph_detected_available",
+        "domain_expiration_duration_days",
+        "domain_expiration_duration_days_available",
+        "corporate_lookalike_distance",
+        "corporate_lookalike_distance_available",
+        "hosting_provider_abuse_history",
+        "hosting_provider_abuse_history_available",
+        "open_threat_exchange_pulse_count",
+        "open_threat_exchange_pulse_count_available",
+        "url_shortener_used",
+        "url_shortener_used_available",
+        "certificate_transparency_velocity",
+        "certificate_transparency_velocity_available",
+        "ip_hosting_type",
+        "ip_hosting_type_available",
+        "browser_dom_form_count",
+        "browser_dom_form_count_available",
+        "browser_dom_script_count",
+        "browser_dom_script_count_available",
+        "browser_dom_link_count",
+        "browser_dom_link_count_available",
+        "sandbox_password_field_count",
+        "sandbox_password_field_count_available",
+        "sandbox_cross_domain_form_count",
+        "sandbox_cross_domain_form_count_available",
+        "consistency_score",
+        "consistency_score_available",
+        "consistency_cloaking_suspected",
+        "consistency_cloaking_suspected_available"
+      ],
+      "model_version": "scythe_fusion_v2",
+      "threshold": 0.626931216931217,
+      "threshold_policy": "validation_max_recall_with_95pct_wilson_fpr_upper_le_0.01"
+    }
+  },
+  "missing_input_behavior": "URL probability required; missing visual probability is null with visual_available=0; missing enrichment is null with availability=0.",
+  "model_version": "candidate_fusion_v32",
+  "positive_label": 1,
+  "scoring_backend": "lightgbm_native_booster",
+  "scythe_semantics": {
+    "brand_homoglyph_detected": {
+      "maximum": 1,
+      "minimum": 0,
+      "unit": "binary"
+    },
+    "certificate_transparency_velocity": {
+      "maximum": null,
+      "minimum": 0,
+      "unit": "certificate count per trailing 24h"
+    },
+    "corporate_lookalike_distance": {
+      "maximum": null,
+      "minimum": 0,
+      "unit": "provider-declared edit distance"
+    },
+    "domain_expiration_duration_days": {
+      "maximum": null,
+      "minimum": null,
+      "unit": "days remaining at observation"
+    },
+    "hosting_provider_abuse_history": {
+      "maximum": null,
+      "minimum": 0,
+      "unit": "provider-declared abuse score"
+    },
+    "ip_hosting_type": {
+      "maximum": 7,
+      "minimum": 1,
+      "unit": "fixed category code"
+    },
+    "open_threat_exchange_pulse_count": {
+      "maximum": null,
+      "minimum": 0,
+      "unit": "count"
+    },
+    "threat_feed_source_count": {
+      "maximum": null,
+      "minimum": 0,
+      "unit": "count"
+    },
+    "url_shortener_used": {
+      "maximum": 1,
+      "minimum": 0,
+      "unit": "binary"
+    }
+  },
+  "status": "validated",
+  "unknown_hosting_behavior": "Unknown/unobserved remains null; do not silently map to other.",
+  "version": "scythe_fusion_v2",
+  "observation_specs": {
+    "brand_homoglyph_detected": {
+      "provider": "scythe_url_intel",
+      "algorithm": "confusable_homoglyph_v1",
+      "unit": "boolean"
+    },
+    "url_shortener_used": {
+      "provider": "scythe_url_intel",
+      "algorithm": "shortener_domain_match_v1",
+      "unit": "boolean"
+    },
+    "domain_expiration_duration_days": {
+      "provider": "public_rdap",
+      "algorithm": "rdap_expiration_days_v1",
+      "unit": "days"
+    }
+  }
+}
