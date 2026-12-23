@@ -14,7 +14,8 @@ import re
 import sys
 
 from services.model_features.url_features import (
-    FEATURE_NAMES, FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, build_url_feature_vector
+    FEATURE_NAMES, FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, FEATURE_NAMES_V4,
+    build_url_feature_vector,
 )
 
 PREPROCESSING_VERSION = "dataset-960x401-topcrop-apple-mobileclip-s0-resize256-center256-totensor-fp32-v1"
@@ -205,7 +206,7 @@ def _url_score(root, descriptor, contract, raw_url):
     if backend == "lightgbm_native_booster":
         import lightgbm
         import numpy as np
-        if contract_features not in (FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, FEATURE_NAMES):
+        if contract_features not in (FEATURE_NAMES_V1, FEATURE_NAMES_V2, FEATURE_NAMES_V3, FEATURE_NAMES_V4, FEATURE_NAMES):
             raise ValueError("url_contract_mismatch")
         if key not in _NATIVE_CACHE:
             model = lightgbm.Booster(model_file=str(path))

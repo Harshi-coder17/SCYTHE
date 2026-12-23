@@ -27,6 +27,7 @@ import concurrent.futures
 import csv
 import hashlib
 import io
+import ipaddress
 import json
 import math
 import os
@@ -42,11 +43,12 @@ import lightgbm as lgb
 import numpy as np
 from PIL import Image
 from sklearn.metrics import average_precision_score, roc_auc_score
+import tldextract
 
 WORK = os.path.expanduser("~/scythe_bench_100k")
 sys.path.insert(0, os.path.join(WORK, "backend"))
 
-from services.model_features.url_features import FEATURE_NAMES_V3, build_url_feature_vector, normalize_url
+from services.model_features.url_features import build_url_feature_vector, normalize_url
 from services.model_features.fusion_signals import extract_scan_signals
 from services.model_features.scythe_observations import extract_scythe_observations
 from services.model_release import build_vector
@@ -54,6 +56,67 @@ from services.release_components import linear_probability, standardize
 
 MODEL_DIR = os.path.join(WORK, "v32")
 TRAIN_EXCL = set(json.loads(open(os.path.join(WORK, "train_urls.json"), encoding="utf-8").read()))
+_DOMAINS_PATH = os.path.join(WORK, "train_domains.json")
+TRAIN_DOMAINS = (
+    set(json.loads(open(_DOMAINS_PATH, encoding="utf-8").read()))
+    if os.path.isfile(_DOMAINS_PATH)
+    else set()
+)
+_TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+BENCHMARK_BUCKETS = frozenset({6, 7, 8, 9})
+
+
+def extract_registrable_domain(url_or_host: str) -> str:
+    raw = (url_or_host or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        try:
+            host = urlsplit(raw).hostname or ""
+        except ValueError:
+            host = ""
+    else:
+        head = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        try:
+            ipaddress.ip_address(head.strip("[]"))
+            host = head.strip("[]")
+        except ValueError:
+            try:
+                host = urlsplit(f"//{raw}").hostname or ""
+            except ValueError:
+                host = head.split(":", 1)[0]
+    host = host.strip().rstrip(".").lower()
+    if not host:
+        return ""
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return host.strip("[]")
+    except ValueError:
+        pass
+    ext = _TLD_EXTRACTOR(host)
+    reg = (
+        getattr(ext, "top_domain_under_public_suffix", None)
+        or getattr(ext, "registered_domain", None)
+        or host
+    )
+    return str(reg).strip().rstrip(".").lower()
+
+
+def domain_partition_bucket(url_or_host: str) -> int | None:
+    key = extract_registrable_domain(url_or_host)
+    if not key:
+        return None
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 10
+
+
+def is_eligible_benchmark_url(u: str | None, seen: set[str]) -> bool:
+    if not u or u in seen:
+        return False
+    rd = extract_registrable_domain(u)
+    if not rd or rd in TRAIN_DOMAINS:
+        return False
+    bucket = domain_partition_bucket(u)
+    return bucket in BENCHMARK_BUCKETS
 
 def wilson(k: int, n: int, z: float = 1.959963984540054) -> list[float]:
     if n <= 0:
@@ -80,7 +143,7 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
     phish: list[dict] = []
     seen: set[str] = set(TRAIN_EXCL)
 
-    # 1. Tranco Top-1M unseen tail (ranks 15,000 .. 250,000) -> root + query/login/nav paths
+    # 1. Tranco Top-1M unseen tail (ranks 15,000 .. 400,000, bucket in {6..9}) -> root + query/login/nav paths
     tranco_zip = fetch_bytes("https://tranco-list.eu/top-1m.csv.zip", timeout=60)
     domains: list[str] = []
     if tranco_zip:
@@ -89,10 +152,20 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
             with zf.open(csv_name) as stream:
                 for raw in io.TextIOWrapper(stream, encoding="utf-8", errors="ignore"):
                     parts = raw.strip().split(",")
-                    if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) >= 15000:
-                        domains.append(parts[1].lower())
-                        if len(domains) >= 90000:
-                            break
+                    if len(parts) != 2 or not parts[0].isdigit():
+                        continue
+                    rank = int(parts[0])
+                    if rank < 15000:
+                        continue
+                    if rank > 400000:
+                        break
+                    dom = parts[1].strip().lower()
+                    rd = extract_registrable_domain(dom)
+                    if not rd or rd in TRAIN_DOMAINS:
+                        continue
+                    if domain_partition_bucket(dom) not in BENCHMARK_BUCKETS:
+                        continue
+                    domains.append(dom)
     rng.shuffle(domains)
 
     subpaths = ["/", "/login", "/account", "/pricing", "/docs", "/search?q=cloud+security", "/oauth/authorize?client_id=web&scope=openid"]
@@ -102,12 +175,12 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
         sp = subpaths[idx % len(subpaths)]
         scheme = "http" if idx % 15 == 0 else "https"
         u = normalize_url(f"{scheme}://{dom}{sp}")
-        if u and u not in seen:
+        if is_eligible_benchmark_url(u, seen):
             seen.add(u)
             sl = "benign_query_auth" if ("?" in sp or "login" in sp or "account" in sp) else "benign_tranco_tail"
             benign.append({"url": u, "label": 0, "slice": sl})
 
-    # 2. CISA .gov domains
+    # 2. CISA .gov domains (bucket in {6..9}, disjoint from training)
     gov_bytes = fetch_bytes("https://raw.githubusercontent.com/cisagov/dotgov-data/main/current-federal.csv", timeout=30)
     if gov_bytes:
         for row in csv.DictReader(io.StringIO(gov_bytes.decode("utf-8", "ignore"))):
@@ -115,7 +188,7 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
             if not dom:
                 continue
             u = normalize_url(f"https://{dom}/")
-            if u and u not in seen:
+            if is_eligible_benchmark_url(u, seen):
                 seen.add(u)
                 benign.append({"url": u, "label": 0, "slice": "benign_cisa_gov"})
                 if len(benign) >= 50000:
@@ -125,11 +198,11 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
         if len(benign) >= 50000:
             break
         u = normalize_url(f"https://www.{dom}/about")
-        if u and u not in seen:
+        if is_eligible_benchmark_url(u, seen):
             seen.add(u)
             benign.append({"url": u, "label": 0, "slice": "benign_tranco_tail"})
 
-    # 3. Phishing 50,000 unseen (OpenPhish + Phishunt + PhishTank + MitchellKrogza ACTIVE)
+    # 3. Phishing 50,000 unseen (OpenPhish + Phishunt + Phishing.Database ACTIVE/NEW-today + PhishTank, bucket in {6..9})
     feed_specs = [
         ("phish_openphish", "https://openphish.com/feed.txt"),
         ("phish_phishunt", "https://phishunt.io/feed.txt"),
@@ -143,7 +216,7 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
         rng.shuffle(lines)
         for ln in lines:
             u = normalize_url(ln)
-            if u and u not in seen:
+            if is_eligible_benchmark_url(u, seen):
                 seen.add(u)
                 phish.append({"url": u, "label": 1, "slice": sl})
                 if len(phish) >= 50000:
@@ -152,11 +225,24 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
             break
 
     if len(phish) < 50000:
+        new_today = fetch_bytes("https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-NEW-today.txt", timeout=60)
+        if new_today:
+            lines = [ln.strip() for ln in new_today.decode("utf-8", "ignore").splitlines() if ln.strip().startswith("http")]
+            rng.shuffle(lines)
+            for ln in lines:
+                u = normalize_url(ln)
+                if is_eligible_benchmark_url(u, seen):
+                    seen.add(u)
+                    phish.append({"url": u, "label": 1, "slice": "phish_db_new_today"})
+                    if len(phish) >= 50000:
+                        break
+
+    if len(phish) < 50000:
         pt = fetch_bytes("https://data.phishtank.com/data/online-valid.csv", timeout=60)
         if pt:
             for row in csv.DictReader(io.StringIO(pt.decode("utf-8", "ignore"))):
                 u = normalize_url((row.get("url") or "").strip())
-                if u and u not in seen:
+                if is_eligible_benchmark_url(u, seen):
                     seen.add(u)
                     phish.append({"url": u, "label": 1, "slice": "phish_phishtank"})
                     if len(phish) >= 50000:
@@ -169,6 +255,8 @@ def build_100k_corpus() -> tuple[list[dict], list[dict]]:
 
 def score_100k_quick(corpus: list[dict]) -> dict:
     fc = json.loads(open(os.path.join(MODEL_DIR, "feature_contract.json"), encoding="utf-8").read())
+    url_fc = json.loads(open(os.path.join(MODEL_DIR, "url_feature_contract.json"), encoding="utf-8").read())
+    url_feature_names = tuple(url_fc["features"])
     th_doc = json.loads(open(os.path.join(MODEL_DIR, "thresholds.json"), encoding="utf-8").read())
     q_th = float(th_doc["decision_thresholds"]["quick_url"])
     url_booster = lgb.Booster(model_file=os.path.join(MODEL_DIR, "url_classifier.txt"))
@@ -178,11 +266,11 @@ def score_100k_quick(corpus: list[dict]) -> dict:
 
     t0 = time.monotonic()
     n = len(corpus)
-    X_url = np.zeros((n, len(FEATURE_NAMES_V3)), dtype=np.float32)
+    X_url = np.zeros((n, len(url_feature_names)), dtype=np.float32)
     latencies: list[float] = []
     for i, row in enumerate(corpus):
         ts = time.perf_counter()
-        obs = build_url_feature_vector(row["url"], feature_names=FEATURE_NAMES_V3)
+        obs = build_url_feature_vector(row["url"], feature_names=url_feature_names)
         if obs.get("status") == "observed" and obs.get("values"):
             X_url[i] = [0.0 if v is None else float(v) for v in obs["values"]]
         latencies.append((time.perf_counter() - ts) * 1000.0)
@@ -274,13 +362,15 @@ MODEL_DIR = os.path.join(WORK, "v32")
 sys.path.insert(0, os.path.join(WORK, "backend"))
 sys.path.insert(0, os.path.join(WORK, "backend", "vendor", "ml-mobileclip"))
 
-from services.model_features.url_features import FEATURE_NAMES_V3, build_url_feature_vector
+from services.model_features.url_features import build_url_feature_vector
 from services.model_features.fusion_signals import extract_scan_signals
 from services.model_features.scythe_observations import extract_scythe_observations
 from services.model_release import build_vector
 from services.release_components import linear_probability, standardize
 
 fc = json.loads(open(os.path.join(MODEL_DIR, "feature_contract.json"), encoding="utf-8").read())
+url_fc = json.loads(open(os.path.join(MODEL_DIR, "url_feature_contract.json"), encoding="utf-8").read())
+url_feature_names = tuple(url_fc["features"])
 vfc = json.loads(open(os.path.join(MODEL_DIR, "visual_feature_contract.json"), encoding="utf-8").read())
 th_doc = json.loads(open(os.path.join(MODEL_DIR, "thresholds.json"), encoding="utf-8").read())
 d_th = float(th_doc["decision_thresholds"]["deep_url"])
@@ -323,8 +413,8 @@ async def eval_one(sem, browser, row):
     async with sem:
         t0 = time.monotonic()
         url = row["url"]
-        obs = build_url_feature_vector(url, feature_names=FEATURE_NAMES_V3)
-        x_u = np.asarray([[0.0 if v is None else float(v) for v in (obs.get("values") or [0.0]*len(FEATURE_NAMES_V3))]], dtype=np.float32)
+        obs = build_url_feature_vector(url, feature_names=url_feature_names)
+        x_u = np.asarray([[0.0 if v is None else float(v) for v in (obs.get("values") or [0.0]*len(url_feature_names))]], dtype=np.float32)
         u_prob = float(url_booster.predict(x_u)[0])
         vis_prob = None
         vis_avail = 0
@@ -450,25 +540,90 @@ if __name__ == "__main__":
 '''
 
 
-def export_training_exclusions(out_path: Path) -> int:
+def export_training_exclusions(
+    out_path: Path,
+    out_domains_path: Path | None = None,
+    v32_dir: Path | None = None,
+    v33_dir: Path | None = None,
+) -> int:
     urls: set[str] = set()
-    td = orch.DEFAULT_OUTPUT_DIR
-    uf = td / "url_feeds_cache.json"
-    if uf.is_file():
-        urls.update(json.loads(uf.read_text(encoding="utf-8")))
-    for mp in (td / "manifest.jsonl", td / "salvaged_reextracted" / "manifest.jsonl"):
-        if mp.is_file():
-            for ln in mp.read_text(encoding="utf-8").splitlines():
-                if ln.strip():
-                    rec = json.loads(ln)
-                    if rec.get("canonical_url"):
-                        urls.add(rec["canonical_url"])
+    domains: set[str] = set()
+    td_v32 = v32_dir if v32_dir is not None else orch.DEFAULT_OUTPUT_DIR
+    td_v33 = v33_dir if v33_dir is not None else orch.DEFAULT_V33_OUTPUT_DIR
+    if out_domains_path is None:
+        out_domains_path = out_path.with_name("train_domains.json")
+
+    def _add_url(raw_u: str | None) -> None:
+        if not raw_u:
+            return
+        s = str(raw_u).strip()
+        if not s:
+            return
+        urls.add(s)
+        cu = orch.normalize_url(s)
+        if cu:
+            urls.add(cu)
+        rd = orch.extract_registrable_domain(cu or s)
+        if rd:
+            domains.add(rd)
+
+    def _add_domain(raw_d: str | None) -> None:
+        if not raw_d:
+            return
+        rd = orch.extract_registrable_domain(str(raw_d))
+        if rd:
+            domains.add(rd)
+
+    def _load_json_cache(p: Path) -> None:
+        if not p.is_file():
+            return
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            for u in data:
+                _add_url(u)
+        elif isinstance(data, dict):
+            for u in data.get("urls") or []:
+                _add_url(u)
+            for d in data.get("registrable_domains") or []:
+                _add_domain(d)
+
+    def _load_manifest(p: Path) -> None:
+        if not p.is_file():
+            return
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            rec = json.loads(ln)
+            _add_url(rec.get("canonical_url"))
+            _add_url(rec.get("seed_url"))
+            _add_domain(rec.get("registrable_domain"))
+            _add_domain(rec.get("seed_registrable_domain"))
+
+    # v32 sources
+    _load_json_cache(td_v32 / "url_feeds_cache.json")
+    _load_manifest(td_v32 / "manifest.jsonl")
+    _load_manifest(td_v32 / "salvaged_reextracted" / "manifest.jsonl")
+
+    # v33 sources (gracefully ignored if absent when benchmarking v32)
+    _load_manifest(td_v33 / "manifest.jsonl")
+    _load_json_cache(td_v33 / "url_feeds_cache.json")
+    _load_json_cache(td_v33 / "trained_exclusions.json")
+
     out_path.write_text(json.dumps(sorted(urls)), encoding="utf-8")
+    out_domains_path.write_text(json.dumps(sorted(domains)), encoding="utf-8")
     return len(urls)
 
 
-def build_bundle_and_code_tar(tar_path: Path, model_dir: Path, excl_json: Path) -> None:
+def build_bundle_and_code_tar(
+    tar_path: Path,
+    model_dir: Path,
+    excl_json: Path,
+    domains_json: Path | None = None,
+) -> None:
     backend_dir = REPO_ROOT / "containers" / "backend"
+    if domains_json is None:
+        cand_dom = excl_json.with_name("train_domains.json")
+        domains_json = cand_dom if cand_dom.is_file() else None
     with tarfile.open(tar_path, "w:gz") as tf:
         for fname in (
             "url_classifier.txt",
@@ -484,6 +639,8 @@ def build_bundle_and_code_tar(tar_path: Path, model_dir: Path, excl_json: Path) 
             if p.is_file():
                 tf.add(p, arcname=f"v32/{fname}")
         tf.add(excl_json, arcname="train_urls.json")
+        if domains_json is not None and domains_json.is_file():
+            tf.add(domains_json, arcname="train_domains.json")
         for rel in (
             "services/model_release.py",
             "services/release_components.py",
@@ -525,10 +682,12 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         excl_json = tmp / "train_urls.json"
-        n_excl = export_training_exclusions(excl_json)
-        logger.info("Exported %d training exclusion URLs", n_excl)
+        domains_json = tmp / "train_domains.json"
+        n_excl = export_training_exclusions(excl_json, domains_json)
+        n_doms = len(json.loads(domains_json.read_text(encoding="utf-8")))
+        logger.info("Exported %d training exclusion URLs and %d registrable domains", n_excl, n_doms)
         bundle_tar = tmp / "bench_100k.tar.gz"
-        build_bundle_and_code_tar(bundle_tar, args.model_dir, excl_json)
+        build_bundle_and_code_tar(bundle_tar, args.model_dir, excl_json, domains_json)
         remote_py = tmp / "run_bench_100k.py"
         remote_py.write_text(REMOTE_BENCH_SCRIPT, encoding="utf-8")
 

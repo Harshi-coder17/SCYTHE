@@ -9,12 +9,12 @@
 [![CI](https://github.com/armaan-1207/SCYTHE/actions/workflows/verify.yml/badge.svg)](https://github.com/armaan-1207/SCYTHE/actions/workflows/verify.yml)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688?logo=fastapi&logoColor=white)
-![LightGBM](https://img.shields.io/badge/LightGBM-v31-brightgreen)
+![LightGBM](https://img.shields.io/badge/LightGBM-v33-brightgreen)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-491%2B%20passing-success)
+![Tests](https://img.shields.io/badge/tests-629%2B%20passing-success)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-*A production-grade, multi-layer phishing detection system with a Chrome extension, sandboxed URL detonation, email analysis, and a LightGBM fusion model trained on 428 K+ URLs.*
+*A production-grade, multi-layer phishing detection system with a Chrome extension, sandboxed URL detonation, email analysis, and a LightGBM multimodal fusion model (`candidate_fusion_v33`) trained on 128K URLs + 3,045 live browser captures and benchmarked on 100K unseen URLs.*
 
 [Features](#-features) · [Architecture](#-architecture) · [Quick Start](#-quick-start) · [Project Structure](#-project-structure) · [Tech Stack](#-tech-stack) · [API Reference](#-api-reference) · [Chrome Extension](#-chrome-extension) · [CI / Security](#-ci--security)
 
@@ -26,17 +26,17 @@
 
 | Category | Capability |
 |---|---|
-| 🔗 **URL Intelligence** | 28-feature extraction in ~107 µs · LightGBM inference in ~2.7 µs · end-to-end ~9.4 ms (P95 10.5 ms) |
-| 📧 **Email Analysis** | Full MIME parsing, header forensics, embedded-URL extraction, IMAP polling, attachment scanning |
-| 🖥️ **Sandbox Detonation** | Playwright-driven isolated browser execution · HAR capture · screenshot + DOM extraction |
-| 👁️ **Visual AI** | MobileCLIP S0 screenshot embeddings · Neural MLP visual classifier (ROC-AUC 0.9585) |
-| 🤖 **Fusion Model** | `candidate_fusion_v31` · 28 features · 600 trees · ROC-AUC **0.9824** on 21 997-URL holdout |
-| 🧠 **Consistency Engine** | Cross-checks visual brand, OCR text, DOM structure, and URL for mismatch signals |
-| 🛡️ **ClamAV Scanning** | Attachment malware scanning via ClamAV daemon with real-time signature updates |
-| 🔒 **Auth & Rate-limiting** | JWT + Argon2 auth · HIBP breach check · account lockout · per-route rate limits |
+| 🔗 **URL Intelligence** | 30-feature extraction (`FEATURE_NAMES_V4`) in `0.156 ms` p95 · `4,917.5 URLs/s` on 100K bench · warm `quick_url` p95 **`4.05 ms`** |
+| 📧 **Email Analysis** | Full MIME parsing, header forensics, embedded-URL extraction, IMAP polling, attachment scanning (4-task Celery chord) |
+| 🖥️ **Sandbox Detonation** | Playwright-driven isolated Chromium execution (SwiftShader GL + paint settle) · HAR capture · screenshot + DOM extraction |
+| 👁️ **Visual AI** | Frozen Apple MobileCLIP-S0 512-d embeddings · Platt-calibrated linear head (`3,000` live captures, `minimal_light` mean `0.2376`, `near_uniform_image` guard) |
+| 🤖 **Fusion Model** | `candidate_fusion_v33` (`182461ca...`) · `scythe_fusion_v2` (33 features) · **0.99031** ROC-AUC & **0.506%** FPR on 100K unseen URLs |
+| 🧠 **Consistency Engine** | Cross-checks visual brand pHash, OCR text, DOM structure, and URL for mismatch/cloaking signals |
+| 🛡️ **ClamAV Scanning** | Attachment & file malware scanning via ClamAV daemon (`Critical / 100.0` confirmed escalation) |
+| 🔒 **Auth & Rate-limiting** | JWT + Argon2 auth · HIBP breach check · account lockout · per-route rate limits · encrypted DB backups |
 | 🌐 **Chrome Extension** | Manifest V3 · real-time verdict badge · warning page · dark/light theme · auth bridge |
-| 📡 **WebSocket Pushes** | Live scan progress and verdict streaming to the browser extension and dashboard |
-| 🏗️ **13-container Stack** | Full Docker Compose deployment with healthchecks, hardened images, and resource limits |
+| 📡 **WebSocket Pushes** | Live scan progress and per-user isolated verdict streaming to the browser extension and dashboard |
+| 🏗️ **12-container Stack** | Full Docker Compose deployment with healthchecks, hardened images, and network-isolated sandbox |
 
 ---
 
@@ -46,7 +46,7 @@
 ┌─────────────────────────────────────────────────────────────────────┐
 │  User / Browser                                                      │
 │  ┌──────────────┐     HTTPS       ┌─────────────────────────────┐  │
-│  │ Chrome Ext   │◄───────────────►│  scythe_nginx (TLS, :443)   │  │
+│  │ Chrome Ext   │◄───────────────►│  scythe_nginx (TLS, :8443)  │  │
 │  │ (MV3)        │                 └────────────┬────────────────┘  │
 │  └──────────────┘                              │                    │
 └───────────────────────────────────────────────┼────────────────────┘
@@ -68,17 +68,17 @@
          │  Celery Workers                                   │
          │  ┌──────────────────┐  ┌───────────────────────┐ │
          │  │ celery_worker    │  │ celery_model_worker   │ │
-         │  │ (OCR, vision,    │  │ (LightGBM v31 fusion) │ │
-         │  │  consistency)    │  └───────────────────────┘ │
-         │  └────────┬─────────┘                            │
+         │  │ (OCR, vision,    │  │ (LightGBM v33 +       │ │
+         │  │  consistency)    │  │  MobileCLIP-S0)       │ │
+         │  └────────┬─────────┘  └───────────────────────┘ │
          │           │ via docker_socket_proxy               │
          │  ┌────────▼──────────────┐  ┌─────────────────┐ │
          │  │ scythe_sandbox_runner │  │   scythe_clamav  │ │
          │  │ (Playwright, HAR)     │  │   (AV scanning)  │ │
          │  └────────┬──────────────┘  └─────────────────┘ │
-         │           │ isolated network                      │
+         │           │ isolated net namespace                │
          │  ┌────────▼──────────────┐                       │
-         │  │  sandbox container    │  (no route to core)   │
+         │  │  sandbox_net_holder   │  (no route to core)   │
          │  └───────────────────────┘                       │
          └──────────────────────────────────────────────────┘
 ```
@@ -88,18 +88,19 @@
 | # | Container | Role |
 |---|---|---|
 | 1 | `scythe_nginx` | TLS termination, reverse proxy, static dashboard |
-| 2 | `scythe_backend` | FastAPI / Uvicorn API server (2 workers) |
+| 2 | `scythe_backend` | FastAPI / Uvicorn API server |
 | 3 | `scythe_postgres` | Primary datastore — users, scans, incidents, IOCs |
 | 4 | `scythe_redis` | Celery broker + result backend + verdict cache |
 | 5 | `scythe_redis_security` | Dedicated rate-limit & lockout store |
-| 6 | `scythe_clamav` | ClamAV daemon for attachment AV |
-| 7 | `scythe_celery_worker` | OCR, vision, sandbox dispatch, consistency engine |
-| 8 | `scythe_celery_beat` | Periodic scheduler (cleanup, health sweeps) |
-| 9 | `scythe_celery_model_worker` | LightGBM v31 inference worker |
-| 10 | `scythe_celery_shadow_worker` | Shadow-scoring worker for A/B model validation |
-| 11 | `scythe_socket_proxy` | Scoped Docker API proxy (sandbox isolation) |
-| 12 | `scythe_sandbox_runner` | Playwright detonation orchestrator |
-| 13 | `sandbox` | Fully isolated Playwright browser container |
+| 6 | `scythe_clamav` | ClamAV daemon for file & attachment AV |
+| 7 | `scythe_celery_worker` | OCR, vision, sandbox dispatch, email chord, consistency engine |
+| 8 | `scythe_celery_beat` | Periodic scheduler (feed sync, backups, cleanup) |
+| 9 | `scythe_celery_model_worker` | LightGBM `v33` + MobileCLIP-S0 inference worker |
+| 10 | `scythe_socket_proxy` | Scoped Docker API proxy (sandbox isolation) |
+| 11 | `scythe_sandbox_runner` | Playwright detonation orchestrator |
+| 12 | `scythe_sandbox_net_holder` | Isolated network namespace holder for sandbox browser |
+
+*(Optional profile: `scythe_celery_shadow_worker` for A/B shadow model scoring.)*
 
 ---
 
@@ -129,12 +130,12 @@ cp .env.production.example .env
 # 3. Build and start the full stack
 docker compose up -d --build --wait
 
-# 4. Verify all 13 containers are healthy
+# 4. Verify all 12 containers are running/healthy
 docker compose ps
 
-# 5. Open the dashboard
-open https://localhost   # macOS
-xdg-open https://localhost   # Linux
+# 5. Open the dashboard (use https://localhost in production TLS mode)
+open https://localhost:8443       # macOS
+xdg-open https://localhost:8443   # Linux
 ```
 
 > [!NOTE]
@@ -159,8 +160,8 @@ docker compose up -d --build --wait
 # 4. Verify
 docker compose ps
 
-# 5. Open dashboard
-Start-Process "https://localhost"
+# 5. Open dashboard (use https://localhost in production TLS mode)
+Start-Process "https://localhost:8443"
 ```
 
 > [!TIP]
@@ -179,8 +180,11 @@ REDIS_SECURITY_PASSWORD=<strong-password>
 SANDBOX_RUNNER_SECRET=<strong-password>
 BACKUP_ENCRYPTION_KEY=<strong-password>
 
+MODEL_RELEASE_HOST_DIR=./models/releases/candidate_fusion_v33
+MODEL_RELEASE_CHECKSUMS_SHA256=182461ca5ce022a2c490ab85d4401d600085fc749400a3805f7bb7e7977b3456
+
 ENVIRONMENT=development               # or: production
-CORS_ALLOWED_ORIGINS=https://localhost
+CORS_ALLOWED_ORIGINS=https://localhost:8443
 ALLOWED_HOSTS=localhost,127.0.0.1
 ```
 
@@ -210,11 +214,17 @@ python -c "import secrets; print(secrets.token_hex(32))"
 # View live logs
 docker compose logs -f backend
 
-# Run all backend tests
-docker compose exec backend python -m pytest tests services/email/tests -q
+# Warm and verify the active model release inside celery_model_worker
+docker exec scythe_celery_model_worker python -m tasks.model_inference
 
-# Run script/tooling tests
-python -m pytest scripts/tests -q
+# Run backend + email tests
+docker compose exec backend python -m pytest --import-mode=importlib tests services/email/tests -q
+
+# Run script/tooling tests (with repo root & sandbox on PYTHONPATH)
+PYTHONPATH=.:containers/sandbox python -m pytest scripts/tests -q
+
+# Run sandbox non-integration tests
+python -m pytest -c containers/sandbox/pytest.ini containers/sandbox/tests -m "not integration" -q
 
 # Stop the stack
 docker compose down
@@ -231,70 +241,88 @@ docker compose down -v
 SCYTHE/
 ├── .github/
 │   └── workflows/
-│       └── verify.yml              # CI: backend, sandbox, quality, source-security
+│       └── verify.yml                  # CI: backend, sandbox, quality, source-security
 │
-├── chrome-extension/               # Manifest V3 browser extension
+├── chrome-extension/                   # Manifest V3 browser extension
 │   ├── manifest.json
-│   ├── background.js               # Service worker — scan triggers & WebSocket
-│   ├── popup.js / popup.html       # Verdict UI with risk badge & detail panel
-│   ├── auth-bridge.js              # JWT auth bridge (content script)
-│   ├── content.js / bdr.js         # Page analysis content scripts
-│   ├── warning.html / warning.js   # Full-page phishing warning
-│   └── icons/                      # Green / orange / red verdict icons
+│   ├── background.js                   # Service worker — scan triggers & WebSocket
+│   ├── popup.js / popup.html           # Verdict UI with risk badge & detail panel
+│   ├── auth-bridge.js                  # JWT auth bridge (content script)
+│   ├── content.js / bdr.js             # Page analysis content scripts
+│   ├── warning.html / warning.js       # Full-page phishing warning
+│   └── icons/                          # Green / orange / red verdict icons
 │
 ├── containers/
-│   ├── backend/                    # FastAPI application
-│   │   ├── main.py                 # App entry point, middleware, WebSocket
-│   │   ├── config.py               # Settings (Pydantic BaseSettings)
-│   │   ├── risk_fusion.py          # Feature vector construction & model dispatch
+│   ├── backend/                        # FastAPI application
+│   │   ├── main.py                     # App entry point, middleware, WebSocket
+│   │   ├── config.py                   # Settings (Pydantic BaseSettings)
+│   │   ├── risk_fusion.py              # Feature vector dispatch + Stage-4 backstop
 │   │   ├── api/
-│   │   │   ├── routes.py           # URL scan endpoints
-│   │   │   └── email_routes.py     # Email scan endpoints
-│   │   ├── auth/                   # JWT, Argon2, HIBP, lockout
-│   │   ├── ai_engine/              # OCR, vision (MobileCLIP), DOM extractor, NLP
-│   │   ├── consistency_engine/     # Brand/visual/OCR mismatch detection
-│   │   ├── cyberintel/             # Threat-feed lookups
-│   │   ├── email_engine/           # MIME parser, IMAP poller, URL extraction
+│   │   │   ├── routes.py               # URL & file scan endpoints
+│   │   │   └── email_routes.py         # Email scan endpoints
+│   │   ├── auth/                       # JWT, Argon2, HIBP, lockout
+│   │   ├── ai_engine/                  # OCR, vision (pHash), DOM extractor, NLP, static malware
+│   │   ├── consistency_engine/         # Brand/visual/OCR mismatch detection
+│   │   ├── cyberintel/                 # Threat-feed lookups
+│   │   ├── email_engine/               # MIME parser, IMAP poller, attachment handler
 │   │   ├── services/
 │   │   │   ├── model_features/
-│   │   │   │   └── url_features.py # 28-feature URL extractor (V3 contract)
-│   │   │   ├── model_release.py    # Checksum-verified model bundle loader
+│   │   │   │   └── url_features.py     # 30-feature URL extractor (V4, backward-compatible V1–V4)
+│   │   │   ├── model_release.py        # Checksum-verified model bundle loader
+│   │   │   ├── release_components.py   # Pinned LightGBM + MobileCLIP-S0 component scoring
+│   │   │   ├── url_policy.py           # Canonicalization, SSRF guard & trusted backstop
 │   │   │   └── sandbox_runner_svc.py
-│   │   ├── tasks/                  # Celery task definitions
-│   │   ├── models/                 # LightGBM .txt + metrics.json + calibration
-│   │   ├── schemas/                # Pydantic request/response schemas
-│   │   ├── database/               # SQLAlchemy models + Alembic migrations
-│   │   ├── tests/                  # 309 backend tests
-│   │   ├── requirements.txt        # Pinned + hashed production deps
+│   │   ├── tasks/                      # Celery task definitions
+│   │   ├── models/                     # Model artifacts & calibration configs
+│   │   ├── schemas/                    # Pydantic request/response schemas
+│   │   ├── database/                   # SQLAlchemy models + Alembic migrations
+│   │   ├── tests/                      # 417 backend + email tests
+│   │   ├── requirements.txt            # Pinned + hashed production deps
 │   │   └── Dockerfile / Dockerfile.worker / Dockerfile.shadow
 │   │
-│   ├── sandbox/                    # Playwright detonation container
-│   │   ├── backend/                # Sandbox API
-│   │   └── tests/                  # 13 SSRF / egress / HAR tests
+│   ├── sandbox/                        # Playwright detonation container
+│   │   ├── backend/                    # Sandbox API (SwiftShader GL + paint settle)
+│   │   └── tests/                      # 21 SSRF / egress / HAR / paint-settle tests
 │   │
-│   ├── nginx/                      # Hardened Nginx + TLS config
-│   ├── postgres/                   # DB init scripts
-│   └── vendor/                     # Hardened Redis image
+│   ├── nginx/                          # Hardened Nginx + TLS config
+│   ├── postgres/                       # DB init scripts
+│   └── vendor/                         # Hardened Redis image
 │
-├── scripts/                        # Tooling, training & research scripts
-│   ├── security_scan.py            # Gitleaks + Bandit + pip-audit gate
-│   ├── lint_changed.py             # Ruff gate on changed files only
-│   ├── test_extension_auth.cjs     # Node.js extension regression tests
-│   ├── train_v31_28feature_booster.py
-│   ├── train_expanded_visual_head_v31.py
-│   └── tests/                      # 143+ script-level tests
+├── docs/
+│   ├── AUDIT_PLAN_V10_PRODUCTION.md    # V10 production audit & release-gate plan
+│   ├── BENCHMARK_100K_V32_REPORT.md    # 100K + 500-live v32 baseline report
+│   ├── benchmark_100k_v32_results.json
+│   └── benchmark_100k_v33_results.json
 │
-├── docker-compose.yml              # 13-container development stack
-├── docker-compose.prod.yml         # Production overrides
-├── Makefile                        # Common dev shortcuts
-└── DEPLOYMENT_CHECKLIST.md        # Production go-live checklist
+├── scripts/                            # Tooling, Azure orchestration, training & smoke checks
+│   ├── security_scan.py                # Gitleaks + Bandit + pip-audit gate
+│   ├── lint_changed.py                 # Ruff gate on changed files only
+│   ├── test_extension_auth.cjs         # Node.js extension regression tests
+│   ├── email_workflow_smoke.py         # End-to-end V10 email 4-task chord smoke test
+│   ├── azure_train_orchestrator.py     # Multi-region Azure harvester ($0 auto-deallocate)
+│   ├── azure_benchmark_100k.py         # 100K + 500-live cloud benchmark runner
+│   ├── train_fusion_v33.py             # candidate_fusion_v33 training & pre-flight gate
+│   ├── qualify_v32_release.py          # Parameterized zero-leakage holdout staging
+│   ├── score_release_candidate.py      # Isolated holdout prediction scorer
+│   ├── model_release_evaluation.py     # Wilson-95 holdout qualification evaluator
+│   ├── build_model_release.py          # Signed release bundle packager
+│   └── tests/                          # 191 script-level tests
+│
+├── docker-compose.yml                  # 12-container development stack
+├── docker-compose.prod.yml             # Production overrides
+├── Makefile                            # Common dev shortcuts
+└── DEPLOYMENT_CHECKLIST.md             # Production go-live checklist
 ```
 
 ---
 
-## 🔬 ML Model — `candidate_fusion_v31`
+## 🔬 ML Model — `candidate_fusion_v33`
 
-### URL Feature Contract V3 (28 features)
+**Active Trust Anchor (`checksums.sha256`):** `182461ca5ce022a2c490ab85d4401d600085fc749400a3805f7bb7e7977b3456`
+
+**Fusion Contract:** `scythe_fusion_v2` (33 features) · **Thresholds:** `quick_url = 0.81095`, `deep_url = 0.86069`
+
+### URL Feature Contract V4 (30 features, backward-compatible with V1–V3)
 
 | # | Feature | Description |
 |---|---|---|
@@ -326,19 +354,27 @@ SCYTHE/
 | 26 | `consecutive_special_chars` | Runs of consecutive special chars |
 | 27 | `non_standard_port` | Non-80/443 port in URL |
 | 28 | `tld_in_subdomain` | TLD string appearing inside subdomain |
+| 29 | `brand_hyphenated_domain` | Protected brand paired with hyphenated domain tokens (42 brands) |
+| 30 | `brand_confusable_domain` | Confusable/homoglyph match on root domain (11 substitution rules, e.g. `ii→ll`, `rn→m`) |
 
-### Model Performance
+### Model Performance (`candidate_fusion_v33` Run 2)
 
-| Metric | Validation | Holdout (21 997 URLs) |
+| Benchmark | `quick_url` | `deep_url` |
 |---|---|---|
-| ROC-AUC | 0.9906 | **0.9824** |
-| PR-AUC | — | 0.9891 |
-| Precision | 99.6% | 99.6% |
-| Recall | 96.4% | 94.2% |
-| F1 | 98.0% | 96.8% |
-| FP per 10 000 benign | 25 | 25 |
+| **7,082-Row Zero-Leakage Holdout** (`2,050` phish / `5,032` benign) | ROC-AUC **`0.99683`** · Recall **`98.20%`** · FPR **`0.537%`** · p95 **`4.05 ms`** | ROC-AUC **`0.99746`** · Recall **`97.37%`** · FPR **`0.219%`** · p95 **`579.28 ms`** |
+| **Azure 100K Unseen URLs** (`50k` benign / `50k` phish) | ROC-AUC **`0.99031`** · PR-AUC **`0.99175`** · Recall **`91.71%`** · FPR **`0.506%`** (`benign_query_auth` **`0.25%`**, `.gov` **`0.00%`**, Tranco tail **`0.83%`**) | — |
+| **Azure Tier B 500-Live Browser** (`250` benign / `250` phish) | — | Recall **`86.00%`** · FPR **`0.40%`** (`1/250`) · p50 **`4,521.1 ms`** |
 
-**Training corpus**: 428 222 URLs · **Trees**: 600 · **Feature extraction**: ~107 µs/URL · **Inference**: ~2.71 µs/URL
+### Progression (`v30` → `v33`)
+
+| Model | 100K / Scale `quick_url` FPR | 100K / Scale ROC-AUC | Live 500 `deep_url` FPR | Highlight |
+|---|---|---|---|---|
+| `v30` | `26.36%` *(429,920 URLs `@0.50`)* | `0.8637` | — | Initial V10 unified stack |
+| `v31` | — | — | — | `minimal_light` benign mean `0.816` (`github.com/login` `99.65 HIGH`) |
+| `v32` | `26.54%` (`benign_query_auth` `47.29%`) | `0.94778` | `13.20%` (`33/250`) | Fixed minimal/blank pages + Stage-4 backstop |
+| **`v33` *(Live)*** | **`0.506%`** (`benign_query_auth` **`0.25%`**) | **`0.99031`** | **`0.40%`** (`1/250`) | **`52×` fewer 100K FPs, `33×` fewer live FPs**, `github.com/login` **`4.01/8.15 SAFE`** with zero safelist |
+
+**Training corpus (`v33`):** `128,000` URLs (`48,405` benign, `79,595` phish, `61,915` domains) + `3,000` live visual captures (`2,400` benign, `600` phish) · **Feature extraction:** `0.156 ms` p95 · **Throughput:** `4,917.5 URLs/s`
 
 ---
 
@@ -351,20 +387,20 @@ SCYTHE/
 | Task Queue | **Celery** 5.4 with Redis broker |
 | Database | **PostgreSQL** 16 (SQLAlchemy + Alembic migrations) |
 | Cache / Broker | **Redis** 7.2 (hardened Alpine image) |
-| ML Inference | **LightGBM** (gradient-boosted trees, 28 features) |
-| Visual AI | **MobileCLIP S0** (Apple) + PyTorch Neural MLP |
+| ML Inference | **LightGBM** (`30` V4 URL + `33` fusion features, monotonic `deep_url`) |
+| Visual AI | **MobileCLIP-S0** (Apple frozen 512-d encoder) + Platt-calibrated linear head |
 | OCR | **Tesseract** via pytesseract |
 | Email Parsing | **mail-parser** + custom IMAP poller |
 | AV Scanning | **ClamAV** daemon |
-| Browser Automation | **Playwright** (Chromium, isolated sandbox) |
+| Browser Automation | **Playwright** (Chromium, isolated sandbox + SwiftShader GL) |
 | Auth | **JWT** (HS256) + **Argon2** password hashing |
 | Logging | **structlog** (JSON in production) |
 
 ### Infrastructure
 | Component | Technology |
 |---|---|
-| Containerisation | **Docker Compose** v2 (13 services) |
-| Reverse Proxy | **Nginx** (TLS 1.3, HSTS, hardened) |
+| Containerisation | **Docker Compose** v2 (12 services) |
+| Reverse Proxy | **Nginx** (TLS 1.3, HSTS, hardened CSP) |
 | Container Security | `cap_drop: ALL`, UID 10001, `no-new-privileges`, read-only rootfs |
 | Secret Management | Environment variables via `.env` (never committed) |
 
@@ -379,12 +415,12 @@ SCYTHE/
 ### CI / Quality
 | Component | Technology |
 |---|---|
-| Lint | **Ruff** 0.15 (changed-files gate) |
+| Lint | **Ruff** 0.15 (`ruff check . --no-cache`) |
 | Workflow lint | **actionlint** 1.7.12 |
 | Secret scanning | **Gitleaks** 8.30 |
 | SAST | **Bandit** 1.9 |
 | Dependency audit | **pip-audit** 2.10 |
-| Tests | **pytest** (491+ total: 309 backend + 143 scripts + 13 sandbox + 1 lint) |
+| Tests | **pytest** (`629` passed, `4` skipped: `417` backend+email + `21` sandbox + `191` scripts) |
 
 ---
 
@@ -398,7 +434,7 @@ All endpoints require `Authorization: Bearer <jwt>` except `/auth/*` and `/`.
 | `POST` | `/auth/register` | Register a new user |
 | `POST` | `/auth/login` | Obtain JWT token |
 | `POST` | `/auth/refresh` | Refresh JWT token |
-| `POST` | `/scan/quick` | URL-only phishing score (sub-10 ms) |
+| `POST` | `/scan/quick` | URL-only phishing score (`4.05 ms` warm p95) |
 | `POST` | `/scan/full` | Full pipeline: sandbox + vision + consistency + fusion |
 | `GET` | `/scan/{id}` | Retrieve scan result by ID |
 | `GET` | `/scan/history` | Paginated scan history |
@@ -437,9 +473,9 @@ chrome-extension/
 
 | Job | What it checks |
 |---|---|
-| `backend` | 309 backend + email regression tests (pytest) |
-| `sandbox` | 13 SSRF / egress / HAR isolation tests |
-| `quality` | Actionlint, Ruff lint (changed files), JS syntax + extension auth regression |
+| `backend` | `417` backend + email regression tests (pytest, `3` skipped) |
+| `sandbox` | `21` SSRF / egress / HAR / paint-settle isolation tests |
+| `quality` | Actionlint, Ruff lint, JS syntax + extension auth regression |
 | `source-security` | Gitleaks secret scan, Bandit SAST, pip-audit dependency CVE gate |
 | `compose-browser-workflow` | Manual — full Playwright E2E + Trivy image scan |
 
@@ -453,18 +489,18 @@ chrome-extension/
 - ✅ Docker socket access via scoped proxy (`CONTAINERS=1`, `IMAGES=1` only)
 - ✅ TLS 1.3 only, HSTS, `X-Frame-Options`, `Referrer-Policy` enforced
 - ✅ Rate-limiting, account lockout, HIBP breach detection on auth endpoints
+- ✅ Verified live ClamAV EICAR escalation (`Critical / 100.0`, `score_type: clamav_confirmed`) & `22/22` email chord smoke
 
 ---
 
 ## 📊 Test Coverage
 
 ```
-Backend tests      309   (API, auth, model, email, rate-limit, lockout, backup)
-Sandbox tests       13   (SSRF, egress-proxy, HAR redaction)
-Script tests       143   (security scan, lint gate, model release, qualification)
-Lint test            1   (changed-file lint gate regression)
-─────────────────────
-Total             491+
+Backend + Email    417 passed, 3 skipped   (API, auth, model, email, rate-limit, lockout, backup)
+Sandbox tests       21 passed              (SSRF, egress-proxy, HAR redaction, paint settle)
+Script tests       191 passed, 1 skipped   (security scan, lint gate, training, qualification, benchmarks)
+────────────────────────────────────────
+Total              629 passed, 4 skipped   (+ Ruff 0 errors, extension auth PASS, email smoke 22/22)
 ```
 
 ---
@@ -472,10 +508,11 @@ Total             491+
 ## 🤝 Contributing
 
 1. Fork the repo and create a feature branch
-2. Run the full test suite: `python -m pytest scripts/tests containers/backend/tests -q`
-3. Ensure lint passes: `python scripts/lint_changed.py`
-4. Ensure security passes: `python scripts/security_scan.py --checks secrets sast deps`
-5. Open a pull request — CI runs all gates automatically
+2. Run backend + email tests: `cd containers/backend && PYTHONPATH=. python -m pytest --import-mode=importlib tests services/email/tests -q`
+3. Run sandbox + script tests: `PYTHONPATH=.:containers/sandbox python -m pytest scripts/tests -q && python -m pytest -c containers/sandbox/pytest.ini containers/sandbox/tests -m "not integration" -q`
+4. Ensure lint passes: `python -m ruff check . --no-cache`
+5. Ensure security passes: `python scripts/security_scan.py --checks secrets sast deps`
+6. Open a pull request — CI runs all gates automatically
 
 ---
 

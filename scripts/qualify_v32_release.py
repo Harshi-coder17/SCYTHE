@@ -1,4 +1,4 @@
-"""Prepare zero-leakage qualification staging directory for candidate_fusion_v32.
+"""Prepare zero-leakage qualification staging directory for SCYTHE fusion releases.
 
 Links frozen untouched holdout evidence blobs, pins current shared runtime source
 hashes into registration.json (preserving exact human-reviewed cohort metadata),
@@ -150,6 +150,7 @@ def stage_qualification_env(
     dependency_index: Path,
     stage_dir: Path,
     training_manifests: list[Path],
+    model_version: str = "candidate_fusion_v32",
 ) -> dict[str, str]:
     candidate_dir = candidate_dir.resolve()
     base_release = base_release.resolve()
@@ -236,7 +237,7 @@ def stage_qualification_env(
     reg = {
         "schema_version": "scythe_release_registration_v2",
         "status": "untouched_external_holdout",
-        "model_version": "candidate_fusion_v32",
+        "model_version": model_version,
         "feature_contract_version": "scythe_fusion_v2",
         "supported_paths": ["quick_url", "deep_url"],
         "record_count": len(holdout_rows),
@@ -275,6 +276,7 @@ def stage_qualification_env(
         "stage_dir": str(stage_dir),
         "registration": str(reg_path),
         "warmup_manifest": str(warmup_manifest),
+        "model_version": model_version,
         "candidate_checksums_sha256": sha256_file(candidate_anchor) if candidate_anchor.is_file() else "",
     }
 
@@ -282,6 +284,7 @@ def stage_qualification_env(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--candidate-dir", type=Path, required=True)
+    ap.add_argument("--model-version", type=str, default="candidate_fusion_v32")
     ap.add_argument("--base-release", type=Path, default=REPO_ROOT / "models" / "releases" / "candidate_fusion_v31")
     ap.add_argument("--blobs-dir", type=Path, default=REPO_ROOT / "models" / "releases" / "evidence" / "blobs")
     ap.add_argument("--dependency-index", type=Path, default=REPO_ROOT / "models" / "releases" / "evidence" / "dependency_index.json")
@@ -307,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         args.dependency_index,
         args.stage_dir,
         args.training_manifests,
+        model_version=args.model_version,
     )
     print(json.dumps(out, indent=2))
     return 0

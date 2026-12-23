@@ -586,3 +586,174 @@ def test_scp_download_resumes_truncated_transfer_and_cleans_part(tmp_path, monke
     orch.scp_download(vm, ssh_key, "/tmp/shard_w.tar.gz", dest)
     assert dest.read_bytes() == payload
     assert not dest.with_name(dest.name + ".part").exists()
+
+
+
+def test_v33_profile_parse_args_and_v32_default_preservation(tmp_path):
+    default_args = orch.parse_args([])
+    assert default_args.profile == "v32"
+    assert default_args.output_dir == orch.DEFAULT_OUTPUT_DIR
+
+    v33_args = orch.parse_args(["--profile", "v33"])
+    assert v33_args.profile == "v33"
+    assert v33_args.output_dir == orch.DEFAULT_V33_OUTPUT_DIR
+
+    v33_no_regions = orch.parse_args(
+        ["--profile", "v33", "--regions", "--output-dir", str(tmp_path / "custom_v33")]
+    )
+    assert v33_no_regions.profile == "v33"
+    assert v33_no_regions.regions == []
+    assert v33_no_regions.output_dir == tmp_path / "custom_v33"
+
+
+def test_consolidate_and_verify_shards_rejects_outside_allowed_buckets(tmp_path):
+    holdout_path, excl_path, _ = _make_holdout_fixture(tmp_path)
+    flt = orch.HoldoutExclusionFilter.from_files(holdout_path, excl_path)
+
+    in_bucket_dom = next(
+        f"clean-in-{i}.org"
+        for i in range(100)
+        if orch.domain_partition_bucket(f"clean-in-{i}.org") in orch.TRAINING_PARTITION_BUCKETS
+    )
+    out_bucket_dom = next(
+        f"clean-out-{i}.org"
+        for i in range(100)
+        if orch.domain_partition_bucket(f"clean-out-{i}.org") in orch.BENCHMARK_PARTITION_BUCKETS
+    )
+
+    out_dir = tmp_path / "training_v33"
+    shard_stage = tmp_path / "shard_src"
+
+    in_sha = _make_textured_png(shard_stage / "images" / "in.png", fill=(20, 120, 60))
+    (shard_stage / "images" / f"{in_sha}.png").write_bytes((shard_stage / "images" / "in.png").read_bytes())
+    (shard_stage / "images" / "in.png").unlink()
+
+    out_sha = _make_textured_png(shard_stage / "images" / "out.png", fill=(160, 50, 50))
+    (shard_stage / "images" / f"{out_sha}.png").write_bytes((shard_stage / "images" / "out.png").read_bytes())
+    (shard_stage / "images" / "out.png").unlink()
+
+    vec = np.ones((512,), dtype=np.float32)
+    vec /= np.linalg.norm(vec)
+    emb_dir = shard_stage / "embeddings"
+    emb_dir.mkdir(parents=True, exist_ok=True)
+    np.save(emb_dir / f"{in_sha}.npy", vec)
+    np.save(emb_dir / f"{out_sha}.npy", vec)
+
+    now_iso = "2026-12-16T12:00:00+00:00"
+    scan_signals = orch.extract_scan_signals()
+
+    rec_in = {
+        "sample_id": "cap_in",
+        "capture_id": "cap_in",
+        "seed_url": f"https://{in_bucket_dom}/",
+        "canonical_url": f"https://{in_bucket_dom}/",
+        "registrable_domain": in_bucket_dom,
+        "label": 0,
+        "captured_at_utc": now_iso,
+        "visual_available": True,
+        "near_uniform_image": False,
+        "image": {"path": f"images/{in_sha}.png", "sha256": in_sha},
+        "embedding": {"path": f"embeddings/{in_sha}.npy", "dim": 512, "dtype": "float32"},
+        "browser_features": {},
+        "sandbox_features": {},
+        "consistency_report": {},
+        "scan_signals": scan_signals,
+        "scythe_observations": orch.build_scythe_observations(
+            f"https://{in_bucket_dom}/", capture_id="cap_in", observed_at=now_iso
+        ),
+    }
+    rec_out = {
+        **rec_in,
+        "sample_id": "cap_out",
+        "capture_id": "cap_out",
+        "seed_url": f"https://{in_bucket_dom}/redirect",
+        "canonical_url": f"https://{out_bucket_dom}/landing",
+        "registrable_domain": out_bucket_dom,
+        "image": {"path": f"images/{out_sha}.png", "sha256": out_sha},
+        "embedding": {"path": f"embeddings/{out_sha}.npy", "dim": 512, "dtype": "float32"},
+        "scythe_observations": orch.build_scythe_observations(
+            f"https://{out_bucket_dom}/landing", capture_id="cap_out", observed_at=now_iso
+        ),
+    }
+
+    telem_path = shard_stage / "telemetry.jsonl"
+    telem_path.write_text(
+        json.dumps(rec_in) + "\n" + json.dumps(rec_out) + "\n", encoding="utf-8"
+    )
+    tar_path = tmp_path / "shard_v33.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        tf.add(shard_stage / "images", arcname="images")
+        tf.add(shard_stage / "embeddings", arcname="embeddings")
+        tf.add(telem_path, arcname="telemetry.jsonl")
+
+    summary = orch.consolidate_and_verify_shards(
+        [tar_path],
+        out_dir,
+        flt,
+        allowed_buckets=orch.TRAINING_PARTITION_BUCKETS,
+    )
+    assert summary["total_records"] == 1
+    assert summary["outside_bucket_count"] == 0
+    assert summary["allowed_buckets"] == [0, 1, 2, 3, 4, 5]
+    assert summary["rejected_counts"]["canonical_url:outside_allowed_buckets"] == 1
+    assert (out_dir / "images" / f"{in_sha}.png").is_file()
+    assert not (out_dir / "images" / f"{out_sha}.png").exists()
+    assert not (out_dir / "embeddings" / f"{out_sha}.npy").exists()
+
+    worker_src = orch.build_worker_script()
+    assert "--allowed-buckets" in worker_src
+    assert "is_bucket_allowed" in worker_src
+    assert '("ii", "ll")' in worker_src
+    assert '("ll", "u")' in worker_src
+    assert '("q", "g")' in worker_src
+
+
+def test_worker_script_homoglyph_and_partition_parity():
+    worker_ns: dict = {"__name__": "worker_parity_test"}
+    exec(compile(orch.build_worker_script(), "worker_script", "exec"), worker_ns)
+
+    check_homoglyph = worker_ns["check_homoglyph"]
+    worker_reg_domain = worker_ns["reg_domain"]
+    worker_bucket = worker_ns["domain_partition_bucket"]
+    worker_allowed = worker_ns["is_bucket_allowed"]
+
+    homoglyph_cases = [
+        ("netfiix.sbs", True),
+        ("netfiix-login.sbs", True),
+        ("miicrosoft-auth.com", True),
+        ("we11sfargo-login.com", True),
+        ("wellsfarg0-login.com", True),
+        ("paypa1-support.com", True),
+        ("gooqle.com", True),
+        ("arnazon.com", True),
+        ("clocusign.com", True),
+        ("stripe-billing.com", False),
+        ("amazon-cloud.com", False),
+        ("myamazoncloud.com", False),
+        ("paypal-support-portal.com", False),
+        ("host.com", False),
+        ("port.com", False),
+        ("washington-post.com", False),
+        ("paypal.com", False),
+    ]
+    for host, expected_detected in homoglyph_cases:
+        assert check_homoglyph(host) is expected_detected, host
+        assert check_homoglyph(host) is bool(
+            orch.check_confusable_homoglyph(host)["detected"]
+        ), host
+
+    partition_cases = [
+        "https://www.example.com/login?next=1",
+        "http://sub.example.com:8443/path",
+        "https://a.b.co.uk/resource",
+        "http://198.51.100.5/login",
+        "198.51.100.5",
+        "https://[2001:db8::1]:8443/verify",
+    ]
+    for sample in partition_cases:
+        assert worker_reg_domain(sample) == orch.extract_registrable_domain(sample)
+        assert worker_bucket(sample) == orch.domain_partition_bucket(sample)
+        b = orch.domain_partition_bucket(sample)
+        assert worker_allowed(sample, set(orch.TRAINING_PARTITION_BUCKETS)) is (
+            b in orch.TRAINING_PARTITION_BUCKETS
+        )

@@ -45,6 +45,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
+import zipfile
 
 import numpy as np
 from PIL import Image, ImageStat
@@ -54,6 +55,9 @@ logger = logging.getLogger("azure_train_orchestrator")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_DIR = Path(r"C:\Users\armaa\Desktop\Project details\training_v32")
+DEFAULT_V33_OUTPUT_DIR = Path(r"C:\Users\armaa\Desktop\Project details\training_v33")
+TRAINING_PARTITION_BUCKETS: frozenset[int] = frozenset({0, 1, 2, 3, 4, 5})
+BENCHMARK_PARTITION_BUCKETS: frozenset[int] = frozenset({6, 7, 8, 9})
 DEFAULT_HOLDOUT_PATH = (
     REPO_ROOT / "models" / "releases" / "candidate_fusion_v31" / "evidence" / "holdout.jsonl"
 )
@@ -452,12 +456,21 @@ def extract_registrable_domain(url_or_host: str) -> str:
     raw = (url_or_host or "").strip()
     if not raw:
         return ""
-    host = raw
     if "://" in raw:
-        parsed = urlsplit(raw)
-        host = parsed.hostname or ""
+        try:
+            host = urlsplit(raw).hostname or ""
+        except ValueError:
+            host = ""
     else:
-        host = raw.split("/")[0].split(":")[0]
+        head = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        try:
+            ipaddress.ip_address(head.strip("[]"))
+            host = head.strip("[]")
+        except ValueError:
+            try:
+                host = urlsplit(f"//{raw}").hostname or ""
+            except ValueError:
+                host = head.split(":", 1)[0]
     host = host.strip().rstrip(".").lower()
     if not host:
         return ""
@@ -473,6 +486,14 @@ def extract_registrable_domain(url_or_host: str) -> str:
         or host
     )
     return str(reg).strip().rstrip(".").lower()
+
+
+def domain_partition_bucket(url_or_host: str) -> int | None:
+    """Deterministic 10-bucket domain/IP hash partition shared across orchestrator & benchmark."""
+    key = extract_registrable_domain(url_or_host)
+    if not key:
+        return None
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 10
 
 
 def is_public_ip_address(addr: ipaddress._BaseAddress) -> bool:
@@ -1039,6 +1060,93 @@ class AzureResourceManager:
                 "Failed deallocating VM %s/%s: %s. Deallocate manually!", rg, vm_name, exc
             )
 
+    def wait_for_cleanup_settled(
+        self,
+        vms: list[tuple[str, str]],
+        rgs: list[str],
+        timeout_s: int = 240,
+        poll_interval_s: int = 5,
+    ) -> None:
+        if self.dry_run or (not vms and not rgs):
+            return
+        target_vm_names = {vm_name for _rg, vm_name in vms}
+        deadline = time.monotonic() + timeout_s
+        while True:
+            vm_settled = True
+            rg_settled = True
+            recognized_response = False
+
+            if target_vm_names:
+                try:
+                    vm_rows = self.az_runner(
+                        [
+                            "vm",
+                            "list",
+                            "-g",
+                            PERSISTENT_RG,
+                            "-d",
+                            "--query",
+                            "[].{name:name, powerState:powerState}",
+                            "-o",
+                            "json",
+                        ],
+                        60,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed polling persistent VM power states: %s", exc)
+                    vm_rows = None
+                if isinstance(vm_rows, list) and vm_rows:
+                    recognized_response = True
+                    states = {
+                        str(row.get("name")): str(row.get("powerState") or "")
+                        for row in vm_rows
+                        if isinstance(row, dict) and row.get("name")
+                    }
+                    vm_settled = all(
+                        states.get(name) == "VM deallocated"
+                        for name in target_vm_names
+                        if name in states
+                    )
+
+            if rgs:
+                try:
+                    rg_rows = self.az_runner(
+                        [
+                            "group",
+                            "list",
+                            "--query",
+                            f"[?starts_with(name, '{TEMP_RG_PREFIX}')].name",
+                            "-o",
+                            "json",
+                        ],
+                        60,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed polling temporary resource groups: %s", exc)
+                    rg_rows = None
+                if isinstance(rg_rows, list):
+                    recognized_response = True
+                    remaining = set(str(x) for x in rg_rows) & set(rgs)
+                    rg_settled = len(remaining) == 0
+
+            if not recognized_response or (vm_settled and rg_settled):
+                if recognized_response:
+                    logger.info(
+                        "Azure cleanup settled: persistent VMs deallocated (%s) and 0 temp RGs remaining.",
+                        ", ".join(sorted(target_vm_names)) if target_vm_names else "none",
+                    )
+                return
+
+            if time.monotonic() >= deadline:
+                logger.critical(
+                    "Azure cleanup settlement timed out after %ds (vm_settled=%s, rg_settled=%s).",
+                    timeout_s,
+                    vm_settled,
+                    rg_settled,
+                )
+                return
+            time.sleep(poll_interval_s)
+
     def cleanup(self) -> None:
         with self._lock:
             vms = list(self.started_persistent_vms)
@@ -1047,6 +1155,7 @@ class AzureResourceManager:
             self.deallocate_persistent_vm(rg, vm_name)
         for rg_name in rgs:
             self.delete_temp_rg(rg_name)
+        self.wait_for_cleanup_settled(vms, rgs)
 
 
 def _ssh_base_args(ssh_key: Path) -> list[str]:
@@ -1194,23 +1303,111 @@ def safe_extract_tar(tar_path: Path, dest_dir: Path) -> list[Path]:
     return extracted
 
 
-def _fetch_text_url(url: str, timeout: int = 30) -> str | None:
+def _fetch_bytes_url(url: str, timeout: int = 45) -> bytes | None:
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "SCYTHE-Research-Collector/1.0 (+https://github.com/armaan-1207/SCYTHE)"},
     )
-    try:
+
+    def _do_urllib() -> bytes | None:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status != 200:
                 logger.info("Feed %s returned HTTP %s; skipping", url, resp.status)
                 return None
-            return resp.read().decode("utf-8", errors="replace")
+            return resp.read(64 * 1024 * 1024)
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(_do_urllib)
+    try:
+        return fut.result(timeout=timeout + 5)
     except urllib.error.HTTPError as exc:
         logger.info("Feed %s returned HTTP %s; skipping", url, exc.code)
         return None
     except Exception as exc:
+        curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+        if curl_bin:
+            try:
+                res = subprocess.run(
+                    [
+                        curl_bin,
+                        "-4",
+                        "-sSL",
+                        "--fail",
+                        "--max-time",
+                        str(timeout),
+                        "-A",
+                        "SCYTHE-Research-Collector/1.0",
+                        url,
+                    ],
+                    capture_output=True,
+                    timeout=timeout + 5,
+                    shell=False,
+                )
+                if res.returncode == 0 and res.stdout:
+                    return res.stdout[: 64 * 1024 * 1024]
+            except Exception:
+                pass
         logger.info("Feed %s fetch error (%s); skipping", url, exc)
         return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _fetch_text_url(url: str, timeout: int = 30) -> str | None:
+    raw = _fetch_bytes_url(url, timeout=timeout)
+    if raw is None:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def fetch_tranco_top1m_domains(
+    min_rank: int = 15000,
+    max_rank: int = 120000,
+    timeout: int = 60,
+) -> list[str]:
+    """Fetch Tranco Top-1M CSV zip and extract domains in [min_rank, max_rank]."""
+    raw = _fetch_bytes_url("https://tranco-list.eu/top-1m.csv.zip", timeout=timeout)
+    if not raw:
+        return []
+    domains: list[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            csv_name = zf.namelist()[0]
+            with zf.open(csv_name) as stream:
+                for line in io.TextIOWrapper(stream, encoding="utf-8", errors="ignore"):
+                    parts = line.strip().split(",")
+                    if len(parts) != 2 or not parts[0].isdigit():
+                        continue
+                    rank = int(parts[0])
+                    if rank < min_rank:
+                        continue
+                    if rank > max_rank:
+                        break
+                    dom = parts[1].strip().lower()
+                    if dom:
+                        domains.append(dom)
+    except Exception as exc:
+        logger.warning("Failed parsing Tranco Top-1M zip: %s", exc)
+        return []
+    logger.info("Fetched %d Tranco Top-1M domains (ranks %d..%d)", len(domains), min_rank, max_rank)
+    return domains
+
+
+def fetch_cisa_gov_domains(timeout: int = 30) -> list[str]:
+    """Fetch CISA current-federal.csv .gov domains."""
+    txt = _fetch_text_url(
+        "https://raw.githubusercontent.com/cisagov/dotgov-data/main/current-federal.csv",
+        timeout=timeout,
+    )
+    if not txt:
+        return []
+    domains: list[str] = []
+    for row in csv.DictReader(io.StringIO(txt)):
+        dom = (row.get("Domain name") or "").strip().lower()
+        if dom:
+            domains.append(dom)
+    logger.info("Fetched %d CISA .gov domains", len(domains))
+    return domains
 
 
 def fetch_live_phishing_feeds(max_candidates: int = 6000) -> list[dict[str, str]]:
@@ -1251,7 +1448,7 @@ def fetch_live_phishing_feeds(max_candidates: int = 6000) -> list[dict[str, str]
             per_source["phishunt"] = ph_items
             logger.info("Fetched %d raw URLs from Phishunt", len(ph_items))
 
-    # 3. PhishTank online-valid.csv (newest-first; cap at newest 8000 to avoid stale 2013-2023 rows)
+    # 3. PhishTank online-valid.csv (newest-first; cap at newest 20000 to avoid stale 2013-2023 rows)
     pt_text = _fetch_text_url("https://data.phishtank.com/data/online-valid.csv", timeout=45)
     if pt_text:
         reader = csv.DictReader(io.StringIO(pt_text))
@@ -1260,22 +1457,28 @@ def fetch_live_phishing_feeds(max_candidates: int = 6000) -> list[dict[str, str]
             u = (row.get("url") or "").strip()
             if u:
                 pt_items.append({"url": u, "source": "phishtank"})
-                if len(pt_items) >= 8000:
+                if len(pt_items) >= 20000:
                     break
         if pt_items:
             per_source["phishtank"] = pt_items
             logger.info("Fetched %d newest raw URLs from PhishTank", len(pt_items))
 
-    # 4. OpenPhish & Phishing.Database (may reset locally; tolerate gracefully)
-    for feed_name, feed_url in (
-        ("openphish", "https://openphish.com/feed.txt"),
+    # 4. OpenPhish & Phishing.Database (NEW-today + ACTIVE) & URLhaus
+    for feed_name, feed_url, cap in (
+        ("openphish", "https://openphish.com/feed.txt", None),
         (
             "phishing_database",
             "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-NEW-today.txt",
+            None,
         ),
-        ("urlhaus", "https://urlhaus.abuse.ch/downloads/csv_recent/"),
+        (
+            "phishing_database_active",
+            "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-ACTIVE.txt",
+            60000,
+        ),
+        ("urlhaus", "https://urlhaus.abuse.ch/downloads/csv_recent/", None),
     ):
-        txt = _fetch_text_url(feed_url, timeout=15)
+        txt = _fetch_text_url(feed_url, timeout=20 if feed_name == "phishing_database_active" else 15)
         if not txt:
             continue
         feed_items: list[dict[str, str]] = []
@@ -1289,6 +1492,8 @@ def fetch_live_phishing_feeds(max_candidates: int = 6000) -> list[dict[str, str]
                     feed_items.append({"url": parts[2], "source": feed_name})
             elif s.startswith(("http://", "https://")):
                 feed_items.append({"url": s, "source": feed_name})
+            if cap is not None and len(feed_items) >= cap:
+                break
         if feed_items:
             per_source[feed_name] = feed_items
             logger.info("Fetched %d raw URLs from %s", len(feed_items), feed_name)
@@ -1306,6 +1511,39 @@ def fetch_live_phishing_feeds(max_candidates: int = 6000) -> list[dict[str, str]
     return candidates
 
 
+def _phish_v33_priority_key(url_str: str) -> tuple[int, int]:
+    """Prioritize bare-root typosquats and non-login/parking/redirect URLs for v33."""
+    try:
+        parsed = urlsplit(url_str)
+    except ValueError:
+        return (9, 0)
+    path = parsed.path or "/"
+    query = parsed.query or ""
+    pq = f"{path}?{query}".lower()
+    host = (parsed.hostname or "").lower()
+    is_bare_root = path in ("", "/") and not query
+    has_login = any(k in pq for k in ("login", "signin", "sign-in", "logon", "auth"))
+    has_redir_or_park = any(
+        k in pq for k in ("redirect", "redir", "goto", "next=", "url=", "target=", "park", "click", "track")
+    )
+    is_typosquat = False
+    if host:
+        try:
+            is_typosquat = bool(check_confusable_homoglyph(host).get("detected"))
+        except Exception:
+            is_typosquat = False
+        if not is_typosquat:
+            dom = (_TLD_EXTRACTOR(host).domain or "").lower()
+            is_typosquat = "-" in dom
+    if is_bare_root and is_typosquat:
+        return (0, len(url_str))
+    if not has_login and (has_redir_or_park or not is_bare_root):
+        return (1, len(url_str))
+    if is_bare_root:
+        return (2, len(url_str))
+    return (3, len(url_str))
+
+
 def collect_candidate_urls(
     holdout: HoldoutExclusionFilter,
     tranco_path: Path = DEFAULT_TRANCO_PATH,
@@ -1315,25 +1553,101 @@ def collect_candidate_urls(
     seed: int = 42,
     phishing_feeds_override: list[dict[str, str]] | None = None,
     skip_urls: set[str] | None = None,
+    allowed_buckets: set[int] | frozenset[int] | None = None,
+    profile: str = "v32",
+    tranco_tail_override: list[str] | None = None,
+    cisa_gov_override: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Build holdout-disjoint, SSRF-checked benign and phishing seed lists."""
     rng = random.Random(seed)
-    benign_seed_cap = max(benign_target, int(benign_target * 2.0))
+    if profile == "v33" and allowed_buckets is None:
+        allowed_buckets = TRAINING_PARTITION_BUCKETS
+
+    benign_seed_cap = max(benign_target, int(benign_target * (2.5 if profile == "v33" else 2.0)))
     phish_seed_cap = max(phishing_target, int(phishing_target * 6.0))
 
     raw_benign: list[dict[str, str]] = []
-    # 1. Minimal / bare clean HTML pages
-    for u in MINIMAL_HTML_BENIGN_URLS:
-        raw_benign.append({"url": u, "label": "0", "cohort": "minimal_html", "source": "curated_minimal_html"})
+    if profile == "v33":
+        tail_domains = (
+            list(tranco_tail_override)
+            if tranco_tail_override is not None
+            else fetch_tranco_top1m_domains(min_rank=15000, max_rank=120000)
+        )
+        if allowed_buckets is not None:
+            tail_domains = [
+                d for d in tail_domains if domain_partition_bucket(d) in allowed_buckets
+            ]
+        rng.shuffle(tail_domains)
+        v33_subpaths = (
+            "/login",
+            "/search?q=docs",
+            "/search?q=cloud+security",
+            "/oauth/authorize?client_id=web&scope=openid",
+            "/products?page=2",
+            "/",
+        )
+        tail_items: list[dict[str, str]] = []
+        for idx, dom in enumerate(tail_domains[: max(benign_seed_cap * 2, 4000)]):
+            sp = v33_subpaths[idx % len(v33_subpaths)]
+            scheme = "http" if idx % 10 == 0 else "https"
+            cohort = (
+                "tranco_tail_query_auth"
+                if ("?" in sp or "login" in sp or "oauth" in sp)
+                else "tranco_tail_nav"
+            )
+            tail_items.append(
+                {"url": f"{scheme}://{dom}{sp}", "label": "0", "cohort": cohort, "source": "tranco_top1m"}
+            )
 
-    # 2. Genuine benign auth/login portals + trusted allowlist
-    for u in AUTH_PORTAL_BENIGN_URLS:
-        raw_benign.append({"url": u, "label": "0", "cohort": "benign_auth", "source": "curated_auth_portal"})
-    for dom in TRUSTED_ALLOWLIST_FALLBACK:
-        raw_benign.append({"url": f"https://{dom}/", "label": "0", "cohort": "trusted_allowlist", "source": "trusted_allowlist"})
-        raw_benign.append({"url": f"https://www.{dom}/", "label": "0", "cohort": "trusted_allowlist", "source": "trusted_allowlist"})
+        gov_domains = (
+            list(cisa_gov_override)
+            if cisa_gov_override is not None
+            else fetch_cisa_gov_domains()
+        )
+        if allowed_buckets is not None:
+            gov_domains = [
+                d for d in gov_domains if domain_partition_bucket(d) in allowed_buckets
+            ]
+        rng.shuffle(gov_domains)
+        gov_items = [
+            {"url": f"https://{dom}/", "label": "0", "cohort": "cisa_gov", "source": "cisa_gov"}
+            for dom in gov_domains
+        ]
 
-    # 3. Stratified Tranco Top 10K sample + internal routes
+        # Interleave Tranco tail query/auth/nav (~75%), CISA .gov (~15%), and curated auth/minimal (~10%)
+        curated_items: list[dict[str, str]] = [
+            {"url": u, "label": "0", "cohort": "benign_auth", "source": "curated_auth_portal"}
+            for u in AUTH_PORTAL_BENIGN_URLS
+        ] + [
+            {"url": u, "label": "0", "cohort": "minimal_html", "source": "curated_minimal_html"}
+            for u in MINIMAL_HTML_BENIGN_URLS
+        ]
+        t_idx = g_idx = c_idx = 0
+        while t_idx < len(tail_items) or g_idx < len(gov_items):
+            for _ in range(5):
+                if t_idx < len(tail_items):
+                    raw_benign.append(tail_items[t_idx])
+                    t_idx += 1
+            if g_idx < len(gov_items):
+                raw_benign.append(gov_items[g_idx])
+                g_idx += 1
+            if c_idx < len(curated_items) and (t_idx % 10 == 0):
+                raw_benign.append(curated_items[c_idx])
+                c_idx += 1
+        raw_benign.extend(curated_items[c_idx:])
+    else:
+        # 1. Minimal / bare clean HTML pages
+        for u in MINIMAL_HTML_BENIGN_URLS:
+            raw_benign.append({"url": u, "label": "0", "cohort": "minimal_html", "source": "curated_minimal_html"})
+
+        # 2. Genuine benign auth/login portals + trusted allowlist
+        for u in AUTH_PORTAL_BENIGN_URLS:
+            raw_benign.append({"url": u, "label": "0", "cohort": "benign_auth", "source": "curated_auth_portal"})
+        for dom in TRUSTED_ALLOWLIST_FALLBACK:
+            raw_benign.append({"url": f"https://{dom}/", "label": "0", "cohort": "trusted_allowlist", "source": "trusted_allowlist"})
+            raw_benign.append({"url": f"https://www.{dom}/", "label": "0", "cohort": "trusted_allowlist", "source": "trusted_allowlist"})
+
+    # 3. Stratified Tranco Top 10K sample + internal routes (primary for v32, fallback for v33)
     tranco_domains: list[str] = []
     if tranco_path.is_file():
         with tranco_path.open("r", encoding="utf-8") as fh:
@@ -1374,6 +1688,32 @@ def collect_candidate_urls(
         if phishing_feeds_override is not None
         else fetch_live_phishing_feeds(max_candidates=phish_seed_cap)
     )
+    if profile == "v33" and raw_phish:
+        fresh_sources = ("openphish", "phishunt", "phishing_database")
+        secondary_sources = ("phishing_database_active", "phishtank", "phishstats_v2")
+        by_src: dict[str, list[dict[str, str]]] = {}
+        other_src: list[dict[str, str]] = []
+        for item in raw_phish:
+            src = item.get("source", "unknown")
+            if src in fresh_sources or src in secondary_sources:
+                by_src.setdefault(src, []).append(item)
+            else:
+                other_src.append(item)
+        for src_list in by_src.values():
+            rng.shuffle(src_list)
+            src_list.sort(key=lambda it: _phish_v33_priority_key(it["url"]))
+        rng.shuffle(other_src)
+        other_src.sort(key=lambda it: _phish_v33_priority_key(it["url"]))
+        prioritized: list[dict[str, str]] = []
+        for group in (fresh_sources, secondary_sources):
+            src_lists = [by_src[s] for s in group if by_src.get(s)]
+            max_src = max((len(lst) for lst in src_lists), default=0)
+            for idx in range(max_src):
+                for lst in src_lists:
+                    if idx < len(lst):
+                        prioritized.append(lst[idx])
+        prioritized.extend(other_src)
+        raw_phish = prioritized
 
     def _filter_batch(
         items: list[dict[str, str]],
@@ -1384,6 +1724,7 @@ def collect_candidate_urls(
         seen_urls: set[str] = set(skip_urls or ())
         per_domain_counts: dict[str, int] = {}
         pre_dns: list[dict[str, Any]] = []
+        pre_dns_mult = 2.5 if (profile == "v33" and label_int == 1) else 1.6
         for item in items:
             canon = normalize_url(item["url"])
             if not canon or canon in seen_urls:
@@ -1394,6 +1735,10 @@ def collect_candidate_urls(
             ok_struct, _ = check_ssrf_url(canon, resolve_dns=False)
             if not ok_struct:
                 continue
+            if allowed_buckets is not None:
+                bucket = domain_partition_bucket(canon)
+                if bucket is None or bucket not in allowed_buckets:
+                    continue
             reg_dom = extract_registrable_domain(canon)
             if per_domain_counts.get(reg_dom, 0) >= max_per_domain:
                 continue
@@ -1409,7 +1754,7 @@ def collect_candidate_urls(
                     "in_prior_exclusions": holdout.is_prior_excluded(canon),
                 }
             )
-            if len(pre_dns) >= int(cap * 1.6):
+            if len(pre_dns) >= int(cap * pre_dns_mult):
                 break
 
         if not resolve_dns:
@@ -1435,9 +1780,10 @@ def collect_candidate_urls(
     benign_seeds = _filter_batch(raw_benign, 0, benign_seed_cap, max_per_domain=2)
     phishing_seeds = _filter_batch(raw_phish, 1, phish_seed_cap, max_per_domain=2)
     logger.info(
-        "Prepared %d benign seeds and %d phishing seeds (0 holdout overlap).",
+        "Prepared %d benign seeds and %d phishing seeds (0 holdout overlap, allowed_buckets=%s).",
         len(benign_seeds),
         len(phishing_seeds),
+        sorted(allowed_buckets) if allowed_buckets is not None else "all",
     )
     return benign_seeds, phishing_seeds
 
@@ -1597,15 +1943,48 @@ _SHORTENERS = frozenset({
     "buff.ly", "cutt.ly", "rb.gy", "rebrand.ly",
 })
 _CONFUSABLE_SUBS = (
-    ("rn", "m"), ("vv", "w"), ("cl", "d"), ("0", "o"),
-    ("1", "l"), ("3", "e"), ("5", "s"), ("@", "a"),
+    ("rn", "m"),
+    ("vv", "w"),
+    ("cl", "d"),
+    ("0", "o"),
+    ("1", "l"),
+    ("3", "e"),
+    ("5", "s"),
+    ("@", "a"),
+    ("ii", "ll"),
+    ("ll", "u"),
+    ("q", "g"),
 )
 _PROTECTED_BRANDS = frozenset({
     "microsoft", "google", "amazon", "paypal", "apple", "docusign",
     "netflix", "facebook", "instagram", "chase", "bankofamerica",
     "wellsfargo", "coinbase", "binance", "metamask", "phantom",
     "dropbox", "adobe", "salesforce", "crowdstrike", "okta",
+    "stripe", "steam", "discord", "roblox", "bet365",
+    "usps", "fedex", "dhl", "ups", "att", "verizon",
+    "icloud", "office", "sharepoint", "linkedin", "ebay", "walmart",
+    "kraken", "ledger", "trezor", "post",
 })
+_SORTED_PROTECTED_BRANDS = tuple(sorted(_PROTECTED_BRANDS))
+
+
+def _compile_confusable_replacer(subs):
+    mapping = dict(subs)
+    ordered = sorted(mapping.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(src) for src in ordered))
+    return pattern, mapping
+
+
+_CONFUSABLE_FULL_RE, _CONFUSABLE_FULL_MAP = _compile_confusable_replacer(_CONFUSABLE_SUBS)
+_CONFUSABLE_NO_LLU_RE, _CONFUSABLE_NO_LLU_MAP = _compile_confusable_replacer(
+    tuple(pair for pair in _CONFUSABLE_SUBS if pair != ("ll", "u"))
+)
+
+
+def _apply_confusable_subs(text: str, include_llu: bool = True) -> str:
+    if include_llu:
+        return _CONFUSABLE_FULL_RE.sub(lambda m: _CONFUSABLE_FULL_MAP[m.group(0)], text)
+    return _CONFUSABLE_NO_LLU_RE.sub(lambda m: _CONFUSABLE_NO_LLU_MAP[m.group(0)], text)
 _IPV6_BLOCKED = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
@@ -1689,8 +2068,25 @@ def normalize_url(raw: str) -> str | None:
 
 
 def reg_domain(host_or_url: str) -> str:
-    h = urlsplit(host_or_url).hostname if "://" in host_or_url else host_or_url
-    h = (h or "").strip().rstrip(".").lower()
+    raw = (host_or_url or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        try:
+            h = urlsplit(raw).hostname or ""
+        except ValueError:
+            h = ""
+    else:
+        head = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        try:
+            ipaddress.ip_address(head.strip("[]"))
+            h = head.strip("[]")
+        except ValueError:
+            try:
+                h = urlsplit(f"//{raw}").hostname or ""
+            except ValueError:
+                h = head.split(":", 1)[0]
+    h = h.strip().rstrip(".").lower()
     if not h:
         return ""
     try:
@@ -1699,7 +2095,21 @@ def reg_domain(host_or_url: str) -> str:
     except ValueError:
         pass
     ext = _TLD(h)
-    return str(getattr(ext, "top_domain_under_public_suffix", None) or getattr(ext, "registered_domain", None) or h).lower()
+    return str(getattr(ext, "top_domain_under_public_suffix", None) or getattr(ext, "registered_domain", None) or h).strip().rstrip(".").lower()
+
+
+def domain_partition_bucket(url_or_host: str) -> int | None:
+    key = reg_domain(url_or_host)
+    if not key:
+        return None
+    return int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 10
+
+
+def is_bucket_allowed(url_or_host: str, allowed_buckets: set[int] | None) -> bool:
+    if allowed_buckets is None:
+        return True
+    b = domain_partition_bucket(url_or_host)
+    return b is not None and b in allowed_buckets
 
 
 def is_public_ip(addr: ipaddress._BaseAddress) -> bool:
@@ -1738,25 +2148,93 @@ def is_target_allowed(url: str) -> bool:
         return False
 
 
+def _is_one_edit_insert_delete(candidate: str, target: str) -> bool:
+    if abs(len(candidate) - len(target)) != 1:
+        return False
+    longer, shorter = (candidate, target) if len(candidate) > len(target) else (target, candidate)
+    i = 0
+    j = 0
+    diffs = 0
+    while i < len(longer) and j < len(shorter):
+        if longer[i] != shorter[j]:
+            diffs += 1
+            if diffs > 1:
+                return False
+            i += 1
+        else:
+            i += 1
+            j += 1
+    return True
+
+
+def _has_adjacent_dup_collapse_match(candidate: str, brand: str) -> bool:
+    if len(candidate) != len(brand) + 1:
+        return False
+    for idx in range(len(candidate) - 1):
+        if candidate[idx] == candidate[idx + 1]:
+            if candidate[:idx] + candidate[idx + 1:] == brand:
+                return True
+    return False
+
+
 def check_homoglyph(host: str) -> bool:
     if not host:
         return False
     ext = _TLD(host.lower())
-    dp = (ext.domain or "").lower()
+    dp = (getattr(ext, "domain", "") or "").lower()
     if not dp or dp in _PROTECTED_BRANDS:
         return False
-    norm = dp
-    for s, d in _CONFUSABLE_SUBS:
-        norm = norm.replace(s, d)
-    if norm != dp:
-        for b in _PROTECTED_BRANDS:
-            if norm == b or b in norm:
+
+    norm_full = _apply_confusable_subs(dp, include_llu=True)
+    norm_no_llu = _apply_confusable_subs(dp, include_llu=False)
+    candidates = []
+    for cand in (norm_full, norm_no_llu):
+        if cand != dp and cand not in candidates:
+            candidates.append(cand)
+    for normalized in candidates:
+        for b in _SORTED_PROTECTED_BRANDS:
+            if normalized == b:
                 return True
-    for b in _PROTECTED_BRANDS:
-        if abs(len(dp) - len(b)) <= 1:
-            diffs = sum(1 for x, y in zip(dp, b) if x != y) + abs(len(dp) - len(b))
-            if diffs == 1 and dp != b:
+        for b in _SORTED_PROTECTED_BRANDS:
+            if len(b) >= 5 and b in normalized and b not in dp:
                 return True
+
+    split_tokens = [tok for tok in re.split(r"[-_]", dp) if tok]
+    for raw_tok in split_tokens:
+        if raw_tok in _PROTECTED_BRANDS:
+            continue
+        tok_candidates = []
+        for tok_norm in (
+            _apply_confusable_subs(raw_tok, include_llu=True),
+            _apply_confusable_subs(raw_tok, include_llu=False),
+        ):
+            if tok_norm != raw_tok and tok_norm not in tok_candidates:
+                tok_candidates.append(tok_norm)
+        for norm_tok in tok_candidates:
+            for b in _SORTED_PROTECTED_BRANDS:
+                if norm_tok == b:
+                    return True
+            for b in _SORTED_PROTECTED_BRANDS:
+                if len(b) >= 5 and b in norm_tok and b not in raw_tok:
+                    return True
+
+    edit_tokens = [dp]
+    for raw_tok in split_tokens:
+        if raw_tok not in _PROTECTED_BRANDS and raw_tok not in edit_tokens:
+            edit_tokens.append(raw_tok)
+
+    for tok in edit_tokens:
+        for b in _SORTED_PROTECTED_BRANDS:
+            if len(b) < 5 or tok == b:
+                continue
+            if len(tok) == len(b):
+                if sum(1 for x, y in zip(tok, b) if x != y) == 1:
+                    return True
+            elif abs(len(tok) - len(b)) == 1 and "-" not in tok and "_" not in tok:
+                if _has_adjacent_dup_collapse_match(tok, b) or (
+                    len(b) >= 7 and _is_one_edit_insert_delete(tok, b)
+                ):
+                    return True
     return False
 
 
@@ -2028,6 +2506,7 @@ async def capture_stage_a(
     worker_id: str,
     concurrency: int,
     max_seconds: int = 2700,
+    allowed_buckets: set[int] | None = None,
 ) -> list[dict]:
     from playwright.async_api import async_playwright
 
@@ -2094,7 +2573,7 @@ async def capture_stage_a(
                 if time.monotonic() >= deadline_ts:
                     return None
                 url = seed["url"]
-                if not is_target_allowed(url) or is_holdout_hit(url, None, holdout):
+                if not is_target_allowed(url) or is_holdout_hit(url, None, holdout) or not is_bucket_allowed(url, allowed_buckets):
                     return None
                 capture_id = f"{worker_id}_{b_start + idx:05d}_{hashlib.sha256(url.encode()).hexdigest()[:10]}"
                 ctx = None
@@ -2118,12 +2597,12 @@ async def capture_stage_a(
                         return None
                     req_hop = resp.request
                     while req_hop is not None:
-                        if is_holdout_hit(req_hop.url, None, holdout):
+                        if is_holdout_hit(req_hop.url, None, holdout) or not is_bucket_allowed(req_hop.url, allowed_buckets):
                             return None
                         req_hop = req_hop.redirected_from
                     await wait_for_paint_and_hydration(page, max_ms=2500)
                     final_url = page.url
-                    if not is_target_allowed(final_url) or is_holdout_hit(final_url, None, holdout):
+                    if not is_target_allowed(final_url) or is_holdout_hit(final_url, None, holdout) or not is_bucket_allowed(final_url, allowed_buckets):
                         return None
 
                     html_text = await page.content()
@@ -2400,7 +2879,12 @@ def main():
     ap.add_argument("--fetch-remote-phish", action="store_true")
     ap.add_argument("--worker-index", type=int, default=0)
     ap.add_argument("--num-remote-workers", type=int, default=1)
+    ap.add_argument("--allowed-buckets", default="")
     args = ap.parse_args()
+
+    allowed_buckets: set[int] | None = None
+    if args.allowed_buckets.strip():
+        allowed_buckets = {int(tok.strip()) for tok in args.allowed_buckets.split(",") if tok.strip()}
 
     seeds = json.loads(args.seeds.read_text(encoding="utf-8"))
     raw_h = json.loads(args.holdout.read_text(encoding="utf-8"))
@@ -2417,6 +2901,7 @@ def main():
         w_idx = int(args.worker_index) % n_mod
         for url in (
             "https://openphish.com/feed.txt",
+            "https://phishunt.io/feed.txt",
             "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-NEW-today.txt",
             "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-ACTIVE.txt",
         ):
@@ -2432,6 +2917,8 @@ def main():
                             if (hashlib.sha256(u.encode()).digest()[0] % n_mod) != w_idx:
                                 continue
                             if is_holdout_hit(u, None, holdout):
+                                continue
+                            if not is_bucket_allowed(u, allowed_buckets):
                                 continue
                             rd = reg_domain(u)
                             if dom_counts.get(rd, 0) >= 1:
@@ -2472,6 +2959,7 @@ def main():
             args.worker_id,
             args.concurrency,
             max_seconds=args.max_seconds,
+            allowed_buckets=allowed_buckets,
         )
     )
     records = encode_stage_b(records, args.work_dir, args.contract, args.encoder_root)
@@ -2613,21 +3101,31 @@ def validate_training_record(
     holdout: HoldoutExclusionFilter,
     output_dir: Path,
     contract: dict[str, Any],
+    allowed_buckets: set[int] | frozenset[int] | None = None,
 ) -> tuple[bool, str | None]:
-    """Validate zero holdout leakage, embedding geometry, scan_signals, and scythe_observations."""
+    """Validate zero holdout leakage, partition buckets, embedding geometry, scan_signals, and scythe_observations."""
     for url_key in ("seed_url", "canonical_url"):
         val = record.get(url_key)
         if val:
             excl, reason = holdout.is_url_excluded(str(val))
             if excl:
                 return False, f"{url_key}:{reason}"
+            if allowed_buckets is not None:
+                bucket = domain_partition_bucket(str(val))
+                if bucket is None or bucket not in allowed_buckets:
+                    return False, f"{url_key}:outside_allowed_buckets"
     for dom_key in ("registrable_domain", "seed_registrable_domain"):
         dom_val = str(record.get(dom_key) or "").strip().rstrip(".").lower()
-        if dom_val and (
-            dom_val in holdout.holdout_domains
-            or extract_registrable_domain(dom_val) in holdout.holdout_domains
-        ):
-            return False, f"{dom_key}:holdout_registrable_domain"
+        if dom_val:
+            if (
+                dom_val in holdout.holdout_domains
+                or extract_registrable_domain(dom_val) in holdout.holdout_domains
+            ):
+                return False, f"{dom_key}:holdout_registrable_domain"
+            if allowed_buckets is not None:
+                bucket = domain_partition_bucket(dom_val)
+                if bucket is None or bucket not in allowed_buckets:
+                    return False, f"{dom_key}:outside_allowed_buckets"
     img = record.get("image") or {}
     img_sha = str(img.get("sha256") or "").strip().lower()
     if not img_sha or holdout.is_image_excluded(img_sha):
@@ -2766,6 +3264,7 @@ def _run_worker_shard(
     skip_urls_path: Path | None = None,
     worker_index: int = 0,
     num_remote_workers: int = 1,
+    allowed_buckets: set[int] | frozenset[int] | None = None,
 ) -> Path | None:
     wait_for_ssh(vm, ssh_key, max_wait_s=300)
     with tempfile.TemporaryDirectory(prefix=f"scythe-w-{worker_id}-") as tmp:
@@ -2812,6 +3311,11 @@ def _run_worker_shard(
             if fetch_remote_phish
             else ""
         )
+        bucket_flag = (
+            f" --allowed-buckets {','.join(str(b) for b in sorted(allowed_buckets))}"
+            if allowed_buckets is not None
+            else ""
+        )
         cmd = (
             f"$HOME/scythe_worker/venv/bin/python $HOME/scythe_worker/worker.py "
             f"--work-dir /tmp/scythe_run/out "
@@ -2819,7 +3323,7 @@ def _run_worker_shard(
             f"--holdout /tmp/scythe_run/holdout_filter.json "
             f"--contract $HOME/scythe_worker/visual_feature_contract.json "
             f"--encoder-root $HOME/scythe_worker/mobileclip-dataset "
-            f"--worker-id {worker_id} --concurrency {concurrency} --max-seconds {max_seconds}{skip_flag}{extra_flag}"
+            f"--worker-id {worker_id} --concurrency {concurrency} --max-seconds {max_seconds}{skip_flag}{extra_flag}{bucket_flag}"
         )
         tail_out = run_detached_remote_job(
             vm,
@@ -2853,6 +3357,7 @@ def consolidate_and_verify_shards(
     output_dir: Path,
     holdout: HoldoutExclusionFilter,
     contract_path: Path = DEFAULT_FEATURE_CONTRACT_PATH,
+    allowed_buckets: set[int] | frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Extract shards, verify zero holdout leakage + contracts, write manifest.jsonl."""
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
@@ -2899,11 +3404,13 @@ def consolidate_and_verify_shards(
                 (output_dir / emb_rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(sub / emb_rel, output_dir / emb_rel)
 
-            ok, reason = validate_training_record(rec, holdout, output_dir, contract)
+            ok, reason = validate_training_record(
+                rec, holdout, output_dir, contract, allowed_buckets=allowed_buckets
+            )
             if not ok:
                 rejected[reason or "invalid"] = rejected.get(reason or "invalid", 0) + 1
-                # Remove holdout-rejected artifacts immediately
-                if reason and "holdout" in reason:
+                # Remove holdout or out-of-bucket rejected artifacts immediately
+                if reason and ("holdout" in reason or "outside_allowed_buckets" in reason):
                     if img_rel:
                         (output_dir / img_rel).unlink(missing_ok=True)
                     if emb_rel:
@@ -2931,6 +3438,8 @@ def consolidate_and_verify_shards(
         "visual_available_records": visual_ok_n,
         "near_uniform_records": near_uniform_n,
         "holdout_overlap_count": 0,
+        "outside_bucket_count": 0,
+        "allowed_buckets": sorted(allowed_buckets) if allowed_buckets is not None else None,
         "rejected_counts": rejected,
         "manifest_path": str(manifest_path),
     }
@@ -3119,11 +3628,48 @@ def reextract_salvaged_records(
     return summary
 
 
+def _load_skip_urls_from_paths(paths: tuple[Path, ...]) -> set[str]:
+    skip_urls: set[str] = set()
+    for p in paths:
+        if not p.is_file():
+            continue
+        if p.suffix.lower() == ".json":
+            try:
+                data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                items = data.get("urls", []) if isinstance(data, dict) else data
+                if isinstance(items, list):
+                    for raw in items:
+                        cu = normalize_url(str(raw))
+                        if cu:
+                            skip_urls.add(cu)
+            except (json.JSONDecodeError, OSError):
+                continue
+        else:
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    for uk in ("canonical_url", "seed_url"):
+                        if row.get(uk):
+                            cu = normalize_url(str(row[uk]))
+                            if cu:
+                                skip_urls.add(cu)
+                except json.JSONDecodeError:
+                    continue
+    return skip_urls
+
+
 def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
-    output_dir: Path = args.output_dir.resolve()
+    profile = getattr(args, "profile", "v32")
+    raw_out = getattr(args, "output_dir", None)
+    if raw_out is None:
+        raw_out = DEFAULT_V33_OUTPUT_DIR if profile == "v33" else DEFAULT_OUTPUT_DIR
+    output_dir: Path = raw_out.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     ssh_key = args.ssh_key.expanduser().resolve()
     ssh_pub_key = args.ssh_pub_key.expanduser().resolve()
+    allowed_buckets = TRAINING_PARTITION_BUCKETS if profile == "v33" else None
 
     holdout = HoldoutExclusionFilter.from_files(args.holdout, args.exclusions)
     logger.info(
@@ -3136,7 +3682,12 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    results: dict[str, Any] = {"run_id": run_id, "output_dir": str(output_dir)}
+    results: dict[str, Any] = {
+        "run_id": run_id,
+        "profile": profile,
+        "output_dir": str(output_dir),
+        "allowed_buckets": sorted(allowed_buckets) if allowed_buckets is not None else None,
+    }
 
     if args.mode == "reextract":
         results["reextract"] = reextract_salvaged_records(
@@ -3150,7 +3701,11 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
     if args.mode == "consolidate":
         shard_tars = sorted((output_dir / "shards").glob("shard_*.tar.gz"))
         results["consolidate"] = consolidate_and_verify_shards(
-            shard_tars, output_dir, holdout, args.feature_contract
+            shard_tars,
+            output_dir,
+            holdout,
+            args.feature_contract,
+            allowed_buckets=allowed_buckets,
         )
         return results
 
@@ -3161,24 +3716,21 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
             results["salvage"] = salvage_vm2_data(mgr, output_dir, holdout, ssh_key)
 
         if args.mode in {"capture", "all"}:
-            skip_urls: set[str] = set()
-            for existing_manifest in (
+            skip_sources: list[Path] = [
                 output_dir / "manifest.jsonl",
                 output_dir / "salvaged_reextracted" / "manifest.jsonl",
-            ):
-                if existing_manifest.is_file():
-                    for line in existing_manifest.read_text(encoding="utf-8", errors="replace").splitlines():
-                        if not line.strip():
-                            continue
-                        try:
-                            row = json.loads(line)
-                            for uk in ("canonical_url", "seed_url"):
-                                if row.get(uk):
-                                    cu = normalize_url(str(row[uk]))
-                                    if cu:
-                                        skip_urls.add(cu)
-                        except json.JSONDecodeError:
-                            continue
+            ]
+            if profile == "v33":
+                v32_dir = getattr(args, "v32_dir", DEFAULT_OUTPUT_DIR)
+                skip_sources.extend(
+                    [
+                        v32_dir / "manifest.jsonl",
+                        v32_dir / "salvaged_reextracted" / "manifest.jsonl",
+                        v32_dir / "url_feeds_cache.json",
+                    ]
+                )
+            skip_urls = _load_skip_urls_from_paths(tuple(skip_sources))
+            logger.info("Loaded %d skip_urls across prior manifests/caches", len(skip_urls))
 
             benign_seeds, phishing_seeds = collect_candidate_urls(
                 holdout=holdout,
@@ -3186,19 +3738,30 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
                 benign_target=args.benign_target,
                 phishing_target=args.phishing_target,
                 resolve_dns=not args.dry_run,
+                seed=getattr(args, "seed", 42),
                 skip_urls=skip_urls,
+                allowed_buckets=allowed_buckets,
+                profile=profile,
             )
             combined_seeds = []
-            # Interleave benign & phishing seeds so every worker captures both classes
-            max_s = max(len(benign_seeds), len(phishing_seeds))
-            for i in range(max_s):
-                if i < len(benign_seeds):
-                    combined_seeds.append(benign_seeds[i])
-                if i < len(phishing_seeds):
-                    combined_seeds.append(phishing_seeds[i])
+            # Proportionally interleave benign & phishing seeds so every worker gets a balanced class mix
+            b_idx = 0
+            p_idx = 0
+            total_b = len(benign_seeds)
+            total_p = len(phishing_seeds)
+            while b_idx < total_b or p_idx < total_p:
+                if b_idx < total_b and (p_idx >= total_p or (b_idx * max(1, total_p)) <= (p_idx * max(1, total_b))):
+                    combined_seeds.append(benign_seeds[b_idx])
+                    b_idx += 1
+                elif p_idx < total_p:
+                    combined_seeds.append(phishing_seeds[p_idx])
+                    p_idx += 1
 
             if args.dry_run:
                 results["capture_plan"] = {
+                    "profile": profile,
+                    "allowed_buckets": sorted(allowed_buckets) if allowed_buckets is not None else None,
+                    "skip_urls_count": len(skip_urls),
                     "benign_seeds": len(benign_seeds),
                     "phishing_seeds": len(phishing_seeds),
                     "regions": args.regions,
@@ -3245,6 +3808,8 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
                 for idx, wk in enumerate(workers)
                 if not wk.is_persistent and wk.region != "indiasouthcentral"
             ]
+            if profile == "v33" and not remote_phish_indices:
+                remote_phish_indices = list(range(len(workers)))
             remote_idx_map = {orig_i: r_i for r_i, orig_i in enumerate(remote_phish_indices)}
 
             with tempfile.TemporaryDirectory(prefix="scythe-holdout-") as tmp:
@@ -3270,6 +3835,7 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
                             skip_urls_payload,
                             remote_idx_map.get(i, 0),
                             max(1, len(remote_phish_indices)),
+                            allowed_buckets,
                         ): w
                         for i, w in enumerate(workers)
                         if shards[i]
@@ -3288,7 +3854,11 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
                 | {p.resolve() for p in (output_dir / "shards").glob("shard_*.tar.gz")}
             )
             results["capture"] = consolidate_and_verify_shards(
-                all_shard_tars, output_dir, holdout, args.feature_contract
+                all_shard_tars,
+                output_dir,
+                holdout,
+                args.feature_contract,
+                allowed_buckets=allowed_buckets,
             )
 
     return results
@@ -3296,8 +3866,10 @@ def orchestrate(args: argparse.Namespace) -> dict[str, Any]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--profile", choices=("v32", "v33"), default="v32")
     ap.add_argument("--mode", choices=("salvage", "reextract", "capture", "consolidate", "all"), default="all")
-    ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    ap.add_argument("--output-dir", type=Path, default=None)
+    ap.add_argument("--v32-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     ap.add_argument("--subscription", default=DEFAULT_SUBSCRIPTION)
     ap.add_argument("--holdout", type=Path, default=DEFAULT_HOLDOUT_PATH)
     ap.add_argument("--exclusions", type=Path, default=DEFAULT_EXCLUSIONS_PATH)
@@ -3305,7 +3877,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--feature-contract", type=Path, default=DEFAULT_FEATURE_CONTRACT_PATH)
     ap.add_argument(
         "--regions",
-        nargs="+",
+        nargs="*",
         default=["eastasia", "koreacentral", "indiasouthcentral", "malaysiawest"],
     )
     ap.add_argument("--max-workers", type=int, default=6)
@@ -3313,11 +3885,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--no-harvester-vms", dest="use_harvester_vms", action="store_false")
     ap.add_argument("--benign-target", type=int, default=2500)
     ap.add_argument("--phishing-target", type=int, default=1500)
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-seconds", type=int, default=1500)
     ap.add_argument("--ssh-key", type=Path, default=Path.home() / ".ssh" / "id_rsa")
     ap.add_argument("--ssh-pub-key", type=Path, default=Path.home() / ".ssh" / "id_rsa.pub")
     ap.add_argument("--dry-run", action="store_true")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.output_dir is None:
+        args.output_dir = DEFAULT_V33_OUTPUT_DIR if args.profile == "v33" else DEFAULT_OUTPUT_DIR
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

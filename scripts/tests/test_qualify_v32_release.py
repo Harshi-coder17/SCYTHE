@@ -81,3 +81,114 @@ def test_build_source_archive_is_reproducible(tmp_path):
     sha_b = qual.build_source_archive(tar_b)
     assert len(sha_a) == 64
     assert sha_a == sha_b
+
+
+
+def test_parse_args_model_version_default_and_v33_override():
+    default_args = qual.parse_args(["--candidate-dir", "cand"])
+    assert default_args.model_version == "candidate_fusion_v32"
+
+    v33_args = qual.parse_args(["--candidate-dir", "cand", "--model-version", "candidate_fusion_v33"])
+    assert v33_args.model_version == "candidate_fusion_v33"
+
+
+def test_stage_qualification_env_parameterizes_model_version_and_preserves_default(tmp_path):
+    hold_sha = hashlib.sha256(b"holdout-img").hexdigest()
+    ev_sha = hashlib.sha256(b"holdout-ev").hexdigest()
+    dep_sha = hashlib.sha256(b"dep-blob").hexdigest()
+    train_sha = hashlib.sha256(b"train-warmup-img").hexdigest()
+
+    blobs_dir = tmp_path / "blobs"
+    blobs_dir.mkdir()
+    (blobs_dir / hold_sha).write_bytes(b"holdout-img")
+    (blobs_dir / ev_sha).write_bytes(b"holdout-ev")
+    (blobs_dir / dep_sha).write_bytes(b"dep-blob")
+
+    dep_index = tmp_path / "dependency_index.json"
+    dep_index.write_text(
+        json.dumps([{"reference": {"path": f"deps/{dep_sha}.json", "sha256": dep_sha}}]),
+        encoding="utf-8",
+    )
+
+    base_release = tmp_path / "base_release"
+    base_ev = base_release / "evidence"
+    base_ev.mkdir(parents=True)
+    holdout_row = {
+        "sample_id": "h1",
+        "canonical_url": "https://holdout.example.com/",
+        "registrable_domain": "example.com",
+        "label": 0,
+        "image": {"path": f"images/{hold_sha}.png", "sha256": hold_sha},
+        "evidence": {"path": f"evidence/{ev_sha}.json", "sha256": ev_sha},
+    }
+    (base_ev / "holdout.jsonl").write_text(json.dumps(holdout_row) + "\n", encoding="utf-8")
+    (base_ev / "independent_evidence.jsonl").write_text(json.dumps({"sample_id": "h1"}) + "\n", encoding="utf-8")
+    (base_ev / "exclusions.json").write_text(json.dumps({"domains": []}), encoding="utf-8")
+    (base_ev / "protocol.json").write_text(json.dumps({"protocol": "v1"}), encoding="utf-8")
+    (base_ev / "registration.json").write_text(
+        json.dumps(
+            {
+                "labels_independently_supported": True,
+                "all_existing_and_examined_groups_in_exclusions": True,
+                "operator_attested_model_metrics_uninspected": True,
+                "operator": "tester",
+                "independent_evidence_reviewed_by": "reviewer",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cand_dir = tmp_path / "candidate"
+    cand_dir.mkdir()
+    for fname in ("feature_contract.json", "approved_policy.json", "thresholds.json"):
+        (cand_dir / fname).write_text(json.dumps({"stub": fname}), encoding="utf-8")
+    (cand_dir / "deep_classifier.txt").write_text("deep-stub\n", encoding="utf-8")
+    (cand_dir / "quick_classifier.txt").write_text("quick-stub\n", encoding="utf-8")
+    (cand_dir / "checksums.sha256").write_text("deadbeef  deep_classifier.txt\n", encoding="utf-8")
+
+    train_dir = tmp_path / "train"
+    (train_dir / "images").mkdir(parents=True)
+    (train_dir / "images" / f"{train_sha}.png").write_bytes(b"train-warmup-img")
+    train_manifest = train_dir / "manifest.jsonl"
+    train_manifest.write_text(
+        json.dumps(
+            {
+                "sample_id": "t1",
+                "canonical_url": "https://clean-warmup-v33.org/",
+                "registrable_domain": "clean-warmup-v33.org",
+                "label": 1,
+                "visual_available": True,
+                "image": {"path": f"images/{train_sha}.png", "sha256": train_sha},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # 1. Default preserves candidate_fusion_v32
+    stage_default = tmp_path / "stage_default"
+    out_default = qual.stage_qualification_env(
+        cand_dir, base_release, blobs_dir, dep_index, stage_default, [train_manifest]
+    )
+    assert out_default["model_version"] == "candidate_fusion_v32"
+    reg_default = json.loads((stage_default / "registration.json").read_text(encoding="utf-8"))
+    assert reg_default["model_version"] == "candidate_fusion_v32"
+
+    # 2. Explicit candidate_fusion_v33 parameterizes registration cleanly
+    stage_v33 = tmp_path / "stage_v33"
+    out_v33 = qual.stage_qualification_env(
+        cand_dir,
+        base_release,
+        blobs_dir,
+        dep_index,
+        stage_v33,
+        [train_manifest],
+        model_version="candidate_fusion_v33",
+    )
+    assert out_v33["model_version"] == "candidate_fusion_v33"
+    assert len(out_v33["candidate_checksums_sha256"]) == 64
+    reg_v33 = json.loads((stage_v33 / "registration.json").read_text(encoding="utf-8"))
+    assert reg_v33["model_version"] == "candidate_fusion_v33"
+    assert reg_v33["feature_contract_version"] == "scythe_fusion_v2"
+    assert reg_v33["operator"] == "tester"
+    assert Path(out_v33["warmup_manifest"]).is_file()
