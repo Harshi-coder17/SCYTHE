@@ -19,6 +19,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from api.routes import router
 from api.email_routes import email_router
+from api.google_routes import router as google_router
 from auth.routes import router as auth_router
 from auth.jwt import JWTError, decode_access_token
 from config import settings
@@ -214,6 +215,7 @@ async def audit_logging_middleware(request: Request, call_next):
     return response
 
 app.include_router(auth_router)
+app.include_router(google_router)
 app.include_router(router)
 app.include_router(email_router)  # V10 Email: POST /api/email/investigate
 

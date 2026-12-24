@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "qualify_v32_release.py"
@@ -115,8 +116,8 @@ def test_stage_qualification_env_parameterizes_model_version_and_preserves_defau
     base_ev.mkdir(parents=True)
     holdout_row = {
         "sample_id": "h1",
-        "canonical_url": "https://holdout.example.com/",
-        "registrable_domain": "example.com",
+        "canonical_url": "https://fixture-only-qualifier.test/",
+        "registrable_domain": "fixture-only-qualifier.test",
         "label": 0,
         "image": {"path": f"images/{hold_sha}.png", "sha256": hold_sha},
         "evidence": {"path": f"evidence/{ev_sha}.json", "sha256": ev_sha},
@@ -174,21 +175,17 @@ def test_stage_qualification_env_parameterizes_model_version_and_preserves_defau
     reg_default = json.loads((stage_default / "registration.json").read_text(encoding="utf-8"))
     assert reg_default["model_version"] == "candidate_fusion_v32"
 
-    # 2. Explicit candidate_fusion_v33 parameterizes registration cleanly
+    # A new model must use the fresh holdout registration before staging.
     stage_v33 = tmp_path / "stage_v33"
-    out_v33 = qual.stage_qualification_env(
-        cand_dir,
-        base_release,
-        blobs_dir,
-        dep_index,
-        stage_v33,
-        [train_manifest],
-        model_version="candidate_fusion_v33",
-    )
-    assert out_v33["model_version"] == "candidate_fusion_v33"
-    assert len(out_v33["candidate_checksums_sha256"]) == 64
-    reg_v33 = json.loads((stage_v33 / "registration.json").read_text(encoding="utf-8"))
-    assert reg_v33["model_version"] == "candidate_fusion_v33"
-    assert reg_v33["feature_contract_version"] == "scythe_fusion_v2"
-    assert reg_v33["operator"] == "tester"
-    assert Path(out_v33["warmup_manifest"]).is_file()
+    with pytest.raises(ValueError, match="cannot register a fresh holdout"):
+        qual.stage_qualification_env(
+            cand_dir, base_release, blobs_dir, dep_index, stage_v33, [train_manifest],
+            model_version="candidate_fusion_v33",
+        )
+    assert not stage_v33.exists()
+    (base_release / "release_evaluation.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot register a fresh holdout"):
+        qual.stage_qualification_env(
+            cand_dir, base_release, blobs_dir, dep_index, stage_v33, [train_manifest],
+        )
+    assert not stage_v33.exists()

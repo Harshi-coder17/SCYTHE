@@ -10,16 +10,165 @@ from functools import lru_cache
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 from statistics import NormalDist
 from datetime import datetime
 
 
+RETIRED_HOLDOUTS = {
+    "d52d5c3e0ac21a245c772148ac2b89df521af8e203c4a78ca5266ef8730682b8": (
+        "v31, v32 and v33 shared evaluation"
+    ),
+}
+RETIRED_DOMAIN_MEMBERSHIPS = {
+    "57dd8c540b41d6a490b31f1483a71f72a1eeec95057bcb0f1a6864015ae953b3",
+}
+_RETIRED_DOMAINS_SHA256 = "b91012420b7280e70a5229a36ac7f3746f669261c1d0ca1c8cb2c3539c5c77b3"
+QUALIFICATION_REVIEW_FILES = {
+    "review_decisions": ("REVIEW_DECISIONS.jsonl", "review_decisions_sha256"),
+    "quarantine_records": ("quarantine_records.json", "quarantine_records_sha256"),
+    "reviewer_attestation": ("REVIEWER_ATTESTATION.md", "reviewer_attestation_sha256"),
+    "candidate_freeze": ("candidate_freeze.json", "candidate_freeze_sha256"),
+}
+
+
+def requires_fresh_qualification(model_version):
+    match = re.fullmatch(r"candidate_fusion_v(\d+)(?:[._-].*)?", str(model_version))
+    return (os.environ.get("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
+            or bool(match and int(match[1]) >= 33))
+
+
+def _timestamp(value):
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if result.tzinfo is None:
+            raise ValueError()
+        return result
+    except (AttributeError, TypeError, ValueError):
+        raise ReleaseUnavailable("qualification_evidence_timestamp_invalid") from None
+
+
+@lru_cache(maxsize=1)
+def _retired_domain_digests():
+    path = Path(__file__).with_name("retired_release_domains.sha256")
+    try:
+        payload = path.read_bytes()
+    except OSError:
+        raise ReleaseUnavailable("qualification_holdout_history_missing") from None
+    if hashlib.sha256(payload).hexdigest() != _RETIRED_DOMAINS_SHA256:
+        raise ReleaseUnavailable("qualification_holdout_history_checksum_mismatch")
+    return frozenset(payload.decode("ascii").splitlines())
+
+
+def verify_holdout_history(cohort, cohort_sha):
+    domains = {str(row.get("registrable_domain", "")).rstrip(".").lower() for row in cohort}
+    membership = hashlib.sha256("\n".join(sorted(domains)).encode("utf-8")).hexdigest()
+    if cohort_sha in RETIRED_HOLDOUTS or membership in RETIRED_DOMAIN_MEMBERSHIPS:
+        raise ReleaseUnavailable("qualification_holdout_previously_scored")
+    if any(hashlib.sha256(domain.encode("utf-8")).hexdigest() in _retired_domain_digests() for domain in domains):
+        raise ReleaseUnavailable("qualification_holdout_overlaps_retired_domains")
+
+
+def _wilson(successes, total):
+    z = NormalDist().inv_cdf(.975)
+    p = successes / total
+    denominator = 1 + z * z / total
+    center = (p + z * z / (2 * total)) / denominator
+    half = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / denominator
+    return max(0, center - half), min(1, center + half)
+
+
+def verify_development_thresholds(thresholds, paths, *, strict):
+    if thresholds.get("deployment_threshold") is not True:
+        raise ReleaseUnavailable("qualification_development_threshold_ineligible")
+    for path in paths:
+        metadata = thresholds.get(path)
+        if metadata is None and not strict:
+            continue
+        decisions = thresholds.get("decision_thresholds")
+        if (not isinstance(decisions, dict) or not isinstance(metadata, dict)
+                or metadata.get("constraint_satisfied") is not True
+                or metadata.get("deployment_threshold") is not True
+                or metadata.get("threshold") != decisions.get(path)):
+            raise ReleaseUnavailable("qualification_development_threshold_ineligible")
+        counts = metadata.get("confusion")
+        if (not isinstance(counts, dict)
+                or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ("tp", "fp", "tn", "fn"))
+                or not counts["tp"] + counts["fn"] or not counts["fp"] + counts["tn"]):
+            raise ReleaseUnavailable("qualification_development_counts_invalid")
+        recall_lo, _ = _wilson(counts["tp"], counts["tp"] + counts["fn"])
+        _, fpr_hi = _wilson(counts["fp"], counts["fp"] + counts["tn"])
+        if recall_lo < .8 or fpr_hi > .01:
+            raise ReleaseUnavailable("qualification_development_threshold_ineligible")
+
+
+def verify_review_ledger(registration, cohort, proof_by_id, files, model_hashes):
+    """Validate supplied review evidence and freeze chronology without generating it."""
+    registered_at = _timestamp(registration.get("registered_at_utc"))
+    freeze = _json(files["candidate_freeze"])
+    frozen_at = _timestamp(freeze.get("frozen_at_utc"))
+    bindings = registration["bindings"]
+    if (frozen_at >= registered_at
+            or freeze.get("schema_version") != "scythe_candidate_freeze_v1"
+            or freeze.get("model_version") != registration.get("model_version")
+            or freeze.get("model_sha256_by_path") != model_hashes
+            or any(freeze.get(key + "_sha256") != bindings[key]["sha256"]
+                   for key in ("feature_contract", "thresholds", "policy"))):
+        raise ReleaseUnavailable("qualification_candidate_freeze_invalid")
+    rows = {row.get("sample_id"): row for row in cohort}
+    if (len(rows) != len(cohort) or any(_timestamp(row.get("captured_at_utc")) <= frozen_at
+                                       for row in cohort)):
+        raise ReleaseUnavailable("qualification_holdout_not_post_freeze")
+    domains = [str(row.get("registrable_domain", "")).rstrip(".").lower() for row in cohort]
+    if not all(domains) or len(set(domains)) != len(domains):
+        raise ReleaseUnavailable("qualification_holdout_domain_membership_invalid")
+    if "deep_url" in registration.get("supported_paths", []) and any(
+            not isinstance(row.get("scan_evidence"), dict) for row in cohort):
+        raise ReleaseUnavailable("qualification_deep_scan_evidence_missing")
+    quarantine = json.loads(Path(files["quarantine_records"]).read_text(encoding="utf-8"))
+    if not isinstance(quarantine, list) or any(not isinstance(row, dict) for row in quarantine):
+        raise ReleaseUnavailable("qualification_quarantine_invalid")
+    quarantined = {row.get("sample_id"): row for row in quarantine}
+    if (len(quarantine) != len(quarantined) or None in quarantined
+            or set(rows) & set(quarantined)):
+        raise ReleaseUnavailable("qualification_quarantine_invalid")
+    seen = set()
+    for line in Path(files["review_decisions"]).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        decision = json.loads(line)
+        if not isinstance(decision, dict):
+            raise ReleaseUnavailable("qualification_review_ledger_invalid")
+        sid = decision.get("sample_id")
+        approved = sid in rows
+        row = rows.get(sid) if approved else quarantined.get(sid)
+        inspected_at = _timestamp(decision.get("inspected_at_utc"))
+        if (row is None or sid in seen
+                or decision.get("decision") != ("approved" if approved else "quarantined")
+                or not frozen_at < inspected_at <= registered_at
+                or any(not isinstance(decision.get(key), str) or not decision[key].strip()
+                       for key in ("reviewer_id", "operator_id", "rationale"))
+                or decision["reviewer_id"].casefold() == decision["operator_id"].casefold()
+                or any(decision.get(key) != row.get(key) for key in ("canonical_url", "label"))):
+            raise ReleaseUnavailable("qualification_review_ledger_invalid")
+        if approved and (inspected_at < _timestamp(row.get("captured_at_utc"))
+                         or decision.get("evidence_sha256") != proof_by_id.get(sid, {}).get("evidence", {}).get("sha256")):
+            raise ReleaseUnavailable("qualification_review_evidence_mismatch")
+        seen.add(sid)
+    if seen != set(rows) | set(quarantined):
+        raise ReleaseUnavailable("qualification_review_membership_mismatch")
+    if not Path(files["reviewer_attestation"]).read_text(encoding="utf-8").strip():
+        raise ReleaseUnavailable("qualification_reviewer_attestation_missing")
+
+
 def _verify_label_evidence(root, evaluation, paths):
     """Replay structural label/registration bindings, without inventing attestations."""
     registration = _json(root / "evidence/registration.json")
-    if (registration.get("schema_version") != "scythe_release_registration_v2"
+    fresh = requires_fresh_qualification(evaluation.get("model_version"))
+    expected_schema = "scythe_release_registration_v3" if fresh else "scythe_release_registration_v2"
+    if (registration.get("schema_version") != expected_schema
             or registration.get("status") != "untouched_external_holdout"
             or not registration.get("operator") or not registration.get("independent_evidence_reviewed_by")
             or any(registration.get(key) is not True for key in (
@@ -36,15 +185,7 @@ def _verify_label_evidence(root, evaluation, paths):
                       ("thresholds", "thresholds_sha256"), ("feature_contract", "feature_contract_sha256")):
         if not isinstance(bindings.get(name), dict) or bindings[name].get("sha256") != evaluation.get(key):
             raise ReleaseUnavailable("qualification_registration_binding_mismatch")
-    def timestamp(value):
-        try:
-            result = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if result.tzinfo is None:
-                raise ValueError()
-            return result
-        except (AttributeError, TypeError, ValueError):
-            raise ReleaseUnavailable("qualification_evidence_timestamp_invalid") from None
-    registered_at = timestamp(registration.get("registered_at_utc"))
+    registered_at = _timestamp(registration.get("registered_at_utc"))
     cohort = {}
     for line in (root / "evidence/holdout.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
@@ -52,7 +193,8 @@ def _verify_label_evidence(root, evaluation, paths):
             if row.get("sample_id") in cohort:
                 raise ReleaseUnavailable("qualification_holdout_membership_invalid")
             cohort[row.get("sample_id")] = row
-    seen, verified_blobs = set(), set()
+    verify_holdout_history(cohort.values(), evaluation.get("holdout_sha256"))
+    seen, verified_blobs, proof_by_id = set(), set(), {}
     for line in (root / "evidence/independent_evidence.jsonl").read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -64,15 +206,36 @@ def _verify_label_evidence(root, evaluation, paths):
                 or any(proof.get(key) != row.get(key) for key in ("label", "canonical_url", "captured_at_utc"))
                 or not row.get("canonical_url") or type(proof.get("label")) is not int):
             raise ReleaseUnavailable("qualification_label_evidence_invalid")
-        if timestamp(row.get("captured_at_utc")) > registered_at or timestamp(proof.get("observed_at_utc")) > registered_at:
+        if _timestamp(row.get("captured_at_utc")) > registered_at or _timestamp(proof.get("observed_at_utc")) > registered_at:
             raise ReleaseUnavailable("qualification_evidence_timestamp_invalid")
         digest = proof.get("evidence", {}).get("sha256")
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ReleaseUnavailable("qualification_label_evidence_invalid")
         _verify_sample_label_evidence(root, row, proof, verified_blobs)
         seen.add(sid)
+        proof_by_id[sid] = proof
     if seen != set(cohort):
         raise ReleaseUnavailable("qualification_label_membership_mismatch")
+    if fresh:
+        files = {}
+        for name, (file_name, hash_key) in QUALIFICATION_REVIEW_FILES.items():
+            binding = bindings.get(name)
+            if not isinstance(binding, dict) or binding.get("sha256") != evaluation.get(hash_key):
+                raise ReleaseUnavailable("qualification_registration_binding_mismatch")
+            files[name] = root / "evidence" / file_name
+        verify_review_ledger(registration, list(cohort.values()), proof_by_id, files,
+                             evaluation.get("model_sha256_by_path"))
+        predictions = _json(root / "evidence/predictions.json")
+        if _timestamp(predictions.get("metadata", {}).get("started_at_utc")) <= registered_at:
+            raise ReleaseUnavailable("qualification_predictions_not_post_registration")
+        if "deep_url" in paths:
+            for row in cohort.values():
+                digest = row["scan_evidence"].get("sha256")
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ReleaseUnavailable("qualification_deep_scan_evidence_invalid")
+                blob = (root / "evidence/blobs" / digest).resolve()
+                if not blob.is_relative_to(root) or not blob.is_file() or sha256(blob) != digest:
+                    raise ReleaseUnavailable("qualification_deep_scan_evidence_invalid")
 
 
 def _verify_sample_label_evidence(root, row, proof, verified_blobs=None):
@@ -103,7 +266,6 @@ def _verify_sample_label_evidence(root, row, proof, verified_blobs=None):
 
     primary = load_blob(proof.get("evidence", {}).get("sha256"))
     if isinstance(primary, dict) and primary.get("synthetic_fixture") is True:
-        import os
         if os.environ.get("ENVIRONMENT", "").lower().strip() in ("production", "prod"):
             raise ReleaseUnavailable("synthetic_evidence_forbidden_in_production")
         return
@@ -174,6 +336,14 @@ def validate_qualification_summary(evaluation, policy, paths, bundle_dir=None):
         "source_code_sha256": "evidence/source_code.tar.gz",
         "protocol_sha256": "evidence/protocol.json",
     }
+    if evaluation.get("holdout_sha256") in RETIRED_HOLDOUTS:
+        raise ReleaseUnavailable("qualification_holdout_previously_scored")
+    if requires_fresh_qualification(evaluation.get("model_version")):
+        for name, key in QUALIFICATION_REVIEW_FILES.values():
+            digest = evaluation.get(key)
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ReleaseUnavailable("qualification_review_evidence_missing")
+            evidence_key_map[key] = "evidence/" + name
     
     recomputed_counts = None
     if bundle_dir is not None:
@@ -239,12 +409,7 @@ def validate_qualification_summary(evaluation, policy, paths, bundle_dir=None):
                     raise ReleaseUnavailable(f"qualification_count_record_mismatch: {path} {metric_k}")
 
         for successes, total, key in ((tp, tp + fn, "recall_wilson95"), (fp, fp + tn, "false_positive_rate_wilson95")):
-            z = NormalDist().inv_cdf(.975)
-            p = successes / total
-            denominator = 1 + z * z / total
-            center = (p + z * z / (2 * total)) / denominator
-            half = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / denominator
-            expected = [max(0, center - half), min(1, center + half)]
+            expected = _wilson(successes, total)
             actual = metrics.get(key)
             if (not isinstance(actual, list) or len(actual) != 2
                     or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
@@ -334,6 +499,8 @@ def verify_release(directory, trust_anchor):
     manifest = root / "checksums.sha256"
     if not manifest.is_file() or sha256(manifest) != trust_anchor:
         raise ReleaseUnavailable("checksum_mismatch")
+    if trust_anchor == "182461ca5ce022a2c490ab85d4401d600085fc749400a3805f7bb7e7977b3456":
+        raise ReleaseUnavailable("qualification_holdout_previously_scored")
 
     cache_key = (str(root), trust_anchor)
     if cache_key in _VERIFIED_RELEASE_CACHE:
@@ -482,6 +649,7 @@ def verify_release(directory, trust_anchor):
                 or any(isinstance(v, bool) or not isinstance(v, (int, float))
                        or not math.isfinite(v) or not 0 < v < 1 for v in decision_thresholds.values())):
             raise ReleaseUnavailable("invalid_contract")
+        verify_development_thresholds(thresholds, paths, strict=requires_fresh_qualification(release["model_version"]))
         _validate_v2_feature_contract(contract, paths, components)
         for path, descriptor in contract["fusion_by_path"].items():
             threshold = descriptor.get("threshold")

@@ -403,7 +403,7 @@ def test_stage4_trusted_domain_backstop_allows_clean_trusted_login():
         cyberintel={"target": "https://github.com/login", "iocs": []},
         browser_features={"url": "https://github.com/login", "final_url": "https://github.com/login"},
         sandbox_features={"malware_detected": False, "pages": {"final_url": "https://github.com/login"}},
-        consistency_report={"cloaking_suspected": False},
+        consistency_report={"cloaking_suspected": False, "sandbox_available": True, "reduced_confidence": False},
         release_result=_clean_ml_result(),
     )
     assert report["risk_score"] == 0.0
@@ -485,10 +485,26 @@ def test_stage4_trusted_domain_backstop_allows_clean_trusted_login():
 )
 def test_stage4_trusted_domain_backstop_refuses_unsafe_or_ugc_cases(case_kwargs):
     engine = RiskFusionEngine()
+    case_kwargs = {
+        **case_kwargs,
+        "consistency_report": {"sandbox_available": True, "reduced_confidence": False, **case_kwargs["consistency_report"]},
+    }
     report = engine.compute(**case_kwargs)
     assert report["severity"] == "HIGH"
     assert report["risk_score"] == 65.0
     assert not any("Trusted-domain backstop:" in exp for exp in report["explanations"])
+
+
+@pytest.mark.parametrize("evidence", [{}, {"sandbox_available": False}, {"sandbox_available": True, "reduced_confidence": True}])
+def test_stage4_trusted_backstop_rejects_incomplete_evidence(evidence):
+    report = RiskFusionEngine().compute(
+        cyberintel={"target": "https://github.com/login", "iocs": []},
+        browser_features={"url": "https://github.com/login"},
+        sandbox_features={"malware_detected": False},
+        consistency_report={"cloaking_suspected": False, **evidence},
+        release_result=_clean_ml_result(),
+    )
+    assert report["severity"] == "HIGH"
 
 
 def test_stage4_backstop_never_overrides_malware_or_placeholder():

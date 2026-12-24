@@ -7,9 +7,10 @@ import re
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from auth.dependencies import get_current_user
 from config import settings
@@ -172,9 +173,13 @@ def list_emails(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=
             if item.is_dir() and _EMAIL_ID_RE.fullmatch(item.name):
                 binding = _read(item.name, "owner.json")
                 if binding.get("owner_user_id") == str(current_user.id):
-                    ids.append(item.name)
+                    try:
+                        collected_at = (item / "parsed.json").stat().st_mtime_ns
+                    except OSError:
+                        collected_at = 0
+                    ids.append((collected_at, item.name))
     ids.sort(reverse=True)
-    page_ids = ids[offset:offset + limit]
+    page_ids = [email_id for _, email_id in ids[offset:offset + limit]]
 
     # Pre-fetch scans in bulk to eliminate N+1 queries (H18)
     scan_ids = []
@@ -188,6 +193,21 @@ def list_emails(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=
             scan_cache[scan.id] = scan
 
     return {"emails": [_detail(item, db, scan_cache=scan_cache) for item in page_ids], "total": len(ids)}
+
+
+@email_router.post("/upload", status_code=202)
+async def upload_email(request: Request, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from services.gmail_integration import MAX_MESSAGE, collect_email
+
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "message/rfc822":
+        raise HTTPException(415, "Upload an email as message/rfc822.")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > MAX_MESSAGE - len(raw):
+            raise HTTPException(413, "Email exceeds the 25 MiB collection limit.")
+        raw.extend(chunk)
+    email_id = await run_in_threadpool(collect_email, bytes(raw), str(current_user.id), current_user.email, "upload")
+    return await run_in_threadpool(_queue, email_id, current_user, db)
 
 
 @email_router.get("/{email_id}")

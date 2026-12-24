@@ -49,6 +49,7 @@ celery.conf.update(
 # Periodic schedules
 # -------------------------------------------------------
 celery.conf.beat_schedule = {
+    "gmail-mailbox-sync": {"task": "tasks.gmail_schedule", "schedule": 120.0, "options": {"queue": "default", "expires": 115}},
 
     # ── Artifact cleanup (finding #8 fix) ──────────────────────────────────
     # Runs every hour. Walks the shared_scans directory tree and removes:

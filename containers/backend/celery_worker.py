@@ -48,6 +48,7 @@ celery = Celery(
         "tasks.email_attachment_analysis",
         "tasks.email_content_analysis",
         "tasks.email_consistency",
+        "tasks.gmail_sync",
         "tasks.file_analysis",
     ],
 )

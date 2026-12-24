@@ -1,12 +1,13 @@
 # ===================================================
 # SCYTHE Celery Worker Container
 # Stage 1: Build deps (cached layer)
-# Stage 2: Runtime image — non-root, hardened, includes docker-cli
+# Stage 2: Runtime image — non-root and hardened
 # ===================================================
 
-FROM postgres:16-bookworm@sha256:0ea6700a3b4f0ae6ce746519073558aed4d88a79d8d07622a9a644946c7319c4 AS pgtools
+FROM postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa AS pgtools
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-runtime
 
-FROM python:3.11-slim@sha256:b7a9e5f6a93d6d4a31f129bbd4bdee69efccb6ded0fb230d78aafaf37af98377 AS builder
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS builder
 WORKDIR /app
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     build-essential libpq-dev gcc \
@@ -14,21 +15,30 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 COPY requirements.txt .
 RUN pip install --no-cache-dir --require-hashes --prefix=/install -r requirements.txt
 
-FROM python:3.11-slim@sha256:b7a9e5f6a93d6d4a31f129bbd4bdee69efccb6ded0fb230d78aafaf37af98377 AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 RUN groupadd --gid 10001 scythe \
     && useradd --uid 10001 --gid scythe --shell /bin/bash --create-home scythe
 WORKDIR /app
 
 # Celery worker processes OCR, computer vision, and machine learning models.
 # It no longer requires docker-cli or access to docker_socket_proxy (Critical Finding #1).
+# Canonical ships Pebble for container supervision. Celery uses its own entrypoint.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    libpq5 libgomp1 liblz4-1 libzstd1 zlib1g tesseract-ocr libzbar0 openssl gosu \
+    ca-certificates libexpat1 libbz2-1.0 libffi8 libgdbm6t64 liblzma5 libreadline8t64 \
+    libsqlite3-0 libssl3t64 libpq5 libgomp1 liblz4-1 libzstd1 zlib1g \
+    tesseract-ocr libzbar0 openssl gosu \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/*
 
+# Keep the supported Python 3.11 interpreter and locked wheels. Link them to
+# Ubuntu's runtime libraries, including gdbm for existing Celery beat schedules.
+COPY --from=python-runtime /usr/local /usr/local
 COPY --from=builder /install /usr/local
 COPY --from=pgtools /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgresql/16/bin/pg_restore /usr/local/bin/
 RUN python -m pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.0.0 wheel==0.48.0 \
-    && python -m pip uninstall -y pip
+    && python -m pip uninstall -y pip \
+    && python -c "import dbm.gnu, ssl, sqlite3; import psycopg2" \
+    && pg_dump --version && pg_restore --version && tesseract --version
 COPY --chown=scythe:scythe . .
 
 # Ensure app, shared, and backup directories exist with read/write permissions for scythe user

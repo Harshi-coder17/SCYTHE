@@ -1,8 +1,5 @@
-# Redis 7.2 stays on its existing Alpine 3.21 base. Apply the fixed OpenSSL
-# packages for CVE-2026-84782 without changing Redis configuration or entrypoint.
-FROM redis@sha256:29e8589c3f9ba699b5f7aa4b3c7733c58852a3626439e619aa0ee78de08c6ca0
+# Stay on Redis 7.2 and refresh all Alpine packages in the pinned image.
+FROM redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
 
 USER root
-RUN apk upgrade --no-cache \
-    libcrypto3 \
-    libssl3
+RUN apk upgrade --no-cache

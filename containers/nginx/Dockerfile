@@ -8,7 +8,7 @@
 # Let's Encrypt (or your CA) over /etc/nginx/certs/.
 # ===================================================
 
-FROM nginx:stable-alpine@sha256:ed84151ed2d47ef93c0939eb9b9754c6990db6092cd2081e11988a47a83d47ea
+FROM nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 # curl: needed for HEALTHCHECK
 # openssl: needed to generate self-signed TLS cert

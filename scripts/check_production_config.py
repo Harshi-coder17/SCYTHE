@@ -13,10 +13,10 @@ import subprocess
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_SERVICES = ("backend", "celery_worker", "celery_beat", "celery_shadow_worker", "celery_model_worker", "email_poller")
+APP_SERVICES = ("backend", "celery_worker", "celery_beat", "celery_shadow_worker", "celery_model_worker")
 INTERPOLATION_KEYS = {"SECRET_KEY", "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
                       "SANDBOX_RUNNER_SECRET", "SCYTHE_PUBLIC_HOST", "SCYTHE_PUBLIC_ORIGIN", "BACKUP_ENCRYPTION_KEY",
-                      "ENVIRONMENT", "REQUIRE_REAL_CERT", "SANDBOX_IMAGE", "SHADOW_SCORING_ENABLED"}
+                      "ENVIRONMENT", "REQUIRE_REAL_CERT", "SANDBOX_IMAGE", "SHADOW_SCORING_ENABLED", "SCYTHE_EXTENSION_ORIGIN"}
 SECRET_KEYS = ("SECRET_KEY", "SCYTHE_DB_PASSWORD", "POSTGRES_ROOT_PASSWORD", "REDIS_PASSWORD", "REDIS_SECURITY_PASSWORD",
                "SANDBOX_RUNNER_SECRET", "BACKUP_ENCRYPTION_KEY")
 
@@ -100,7 +100,11 @@ def validate_config(config):
             errors.append(f"{name}: explicit public hostname is required")
         origins = [value.strip() for value in (env.get("CORS_ALLOWED_ORIGINS") or "").split(",") if value.strip()]
         valid_origins = []
+        https_origin_present = False
         for value in origins:
+            if re.fullmatch(r"chrome-extension://[a-p]{32}", value):
+                valid_origins.append(True)
+                continue
             try:
                 parsed = urlsplit(value)
                 origin_host = public_hostname(parsed.hostname)
@@ -112,12 +116,21 @@ def validate_config(config):
             except ValueError:
                 valid = False
                 origin_host = None
-            valid_origins.append(valid and origin_host in normalized_hosts)
-        if not origins or not all(valid_origins):
-            errors.append(f"{name}: CORS_ALLOWED_ORIGINS must contain HTTPS origins matching the public hostname")
+            host_matches = valid and origin_host in normalized_hosts
+            https_origin_present = https_origin_present or host_matches
+            valid_origins.append(host_matches)
+        if not https_origin_present or not all(valid_origins):
+            errors.append(f"{name}: CORS_ALLOWED_ORIGINS requires the public HTTPS origin and permits explicit extension IDs")
         if true(env.get("DEBUG")) or str(env.get("CLAMAV_FAIL_CLOSED", "true")).lower() in {"false", "0"}:
             errors.append(f"{name}: debug and fail-open malware scanning are forbidden")
     nginx = services.get("nginx", {})
+    poller = services.get("email_poller")
+    if poller is not None:
+        mail_environment = poller.get("environment", {})
+        if mail_environment.get("ENVIRONMENT") != "production" or poller.get("restart") != "unless-stopped":
+            errors.append("email_poller: production mode and restart recovery are required")
+        if any(key in mail_environment for key in (*SECRET_KEYS, "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_TOKEN_ENCRYPTION_KEY")):
+            errors.append("email_poller: unrelated application and backup secrets are forbidden")
     if not true(nginx.get("environment", {}).get("REQUIRE_REAL_CERT")):
         errors.append("nginx: mandatory real TLS must be enabled")
     cert_mounts = [mount for mount in nginx.get("volumes", []) if mount.get("target") == "/etc/nginx/certs"]

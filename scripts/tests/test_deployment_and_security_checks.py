@@ -80,15 +80,19 @@ def test_production_rejects_short_or_reused_secrets():
     assert any("REDIS_SECURITY_PASSWORD" in error for error in production.validate_config(config))
 
 
-def test_ci_image_gate_tracks_compose_postgres_digest_and_beat_image():
+def test_ci_image_gate_builds_and_scans_production_images():
     root = SCRIPTS.parent
     compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
     workflow = (root / ".github/workflows/verify.yml").read_text(encoding="utf-8")
-    postgres = next(line.strip().split("image:", 1)[1].strip() for line in compose.splitlines()
-                    if "image: postgres:16-alpine@sha256:" in line)
-    assert postgres in workflow
+    for service in ("postgres", "clamav", "sandbox-net-holder"):
+        image = next(line.strip().split("image:", 1)[1].strip() for line in compose.splitlines()
+                     if f"image: scythe-{service}:" in line)
+        assert image in workflow
+        dockerfile = (root / "containers/vendor" / service / "Dockerfile").read_text(encoding="utf-8")
+        assert "@sha256:" in dockerfile.split("FROM ", 1)[1].splitlines()[0]
     assert "scythe-celery_beat:latest" in workflow
     assert "scythe-celery_shadow_worker:latest" in workflow
+    assert "scythe-celery_model_worker:latest" in workflow
     assert "docker compose build backend celery_worker celery_beat celery_shadow_worker" in workflow
 
 

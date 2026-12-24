@@ -38,9 +38,12 @@ SHARED_SOURCES = ("services/model_release.py", "services/release_components.py",
 
 def verify_runtime_pins(registration):
     expected = registration.get("runtime_source_sha256", {})
-    if set(expected) != set(SHARED_SOURCES):
+    paths = SHARED_SOURCES
+    if registration.get("schema_version") == "scythe_release_registration_v3":
+        paths += ("services/retired_release_domains.sha256",)
+    if set(expected) != set(paths):
         raise ValueError("registration must pin every shared runtime source")
-    for name in SHARED_SOURCES:
+    for name in paths:
         if evaluation.sha256(BACKEND / name) != expected[name]:
             raise ValueError("registered runtime source changed")
 

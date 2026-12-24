@@ -346,10 +346,17 @@ class RiskFusionEngine:
             if isinstance(consistency_report, dict)
             else False
         )
+        consistency_verified = isinstance(consistency_report, dict) and (
+            consistency_report.get("sandbox_available") is True
+            and consistency_report.get("reduced_confidence") is False
+            and consistency_report.get("cloaking_suspected") is False
+        )
         if (
             not malware_detected
             and not cloaking_suspected
+            and consistency_verified
             and not is_placeholder
+            and result.get("availability") == "observed"
             and not ci_dict.get("iocs")
             and isinstance(initial_url, str)
             and initial_url.strip()

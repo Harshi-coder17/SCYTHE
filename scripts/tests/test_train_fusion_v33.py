@@ -24,6 +24,29 @@ assert SPEC is not None and SPEC.loader is not None
 sys.modules["train_fusion_v33"] = trainer
 SPEC.loader.exec_module(trainer)
 
+
+def test_threshold_rejects_infeasible_and_retains_actual_confusion_counts():
+    labels = np.repeat([0, 1], [5000, 2000])
+    probabilities = np.full(len(labels), 0.55)
+    result = trainer._select_oof_threshold(labels, probabilities)
+    predictions = probabilities >= result["threshold"]
+    assert result["constraint_satisfied"] is False
+    assert result["deployment_threshold"] is False
+    assert result["confusion"] == {
+        "tp": int((predictions & (labels == 1)).sum()),
+        "fp": int((predictions & (labels == 0)).sum()),
+        "tn": int((~predictions & (labels == 0)).sum()),
+        "fn": int((~predictions & (labels == 1)).sum()),
+    }
+
+
+def test_threshold_accepts_only_operating_point_with_both_wilson_bounds():
+    labels = np.repeat([0, 1], [5000, 2000])
+    result = trainer._select_oof_threshold(labels, np.where(labels == 1, 0.9, 0.1))
+    assert result["deployment_threshold"] is True
+    assert result["constraint_satisfied"] is True
+    assert result["confusion"] == {"tp": 2000, "fp": 0, "tn": 5000, "fn": 0}
+
 ORCH_PATH = REPO_ROOT / "scripts" / "azure_train_orchestrator.py"
 ORCH_SPEC = importlib.util.spec_from_file_location("azure_train_orchestrator", ORCH_PATH)
 orch = importlib.util.module_from_spec(ORCH_SPEC)

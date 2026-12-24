@@ -822,7 +822,7 @@ def load_multimodal_records(
                 seen_shas.add(img_sha)
 
             capture_id = str(rec.get("capture_id") or f"{tag}_{len(records)}")
-            captured_at_utc = str(rec.get("captured_at_utc") or "2026-12-08T00:00:00+00:00")
+            captured_at_utc = str(rec.get("captured_at_utc") or "")
             img_path = root_dir / str(img_meta.get("path") or "")
             img_style = _inspect_image_style(img_path) if img_meta.get("path") else "unknown"
             seen_urls.add(canon)
@@ -849,7 +849,7 @@ def load_multimodal_records(
                         canon,
                         capture_id,
                         captured_at_utc,
-                    ),
+                    ) if captured_at_utc else {},
                 }
             )
 
@@ -877,21 +877,29 @@ def load_url_corpus(
     rng = random.Random(seed)
     by_url: dict[str, tuple[int, str]] = {}
 
+    conflicting_urls: set[str] = set()
+
     def _add(raw_url: str, label: int) -> bool:
         canon = normalize_url(raw_url)
-        if not canon or canon in by_url or guard.is_url_blocked(canon):
+        if not canon or canon in conflicting_urls or guard.is_url_blocked(canon):
             return False
         if int(label) == 1 and _is_cloaked_redirect_to_official(canon, "", 1):
             return False
         dom = extract_registrable_domain(canon)
         if not dom:
             return False
+        previous = by_url.get(canon)
+        if previous is not None:
+            if previous[0] != int(label):
+                conflicting_urls.add(canon)
+                del by_url[canon]
+            return False
         by_url[canon] = (int(label), dom)
         return True
 
     # 1. Multimodal records first (higher-fidelity canonical final URLs)
     for rec in multimodal_records:
-        by_url[rec["canonical_url"]] = (int(rec["label"]), rec["registrable_domain"])
+        _add(rec["canonical_url"], int(rec["label"]))
 
     # 2. Salvaged VM2 URL records (holdout-filtered)
     salvaged_candidates = []
@@ -979,6 +987,7 @@ def load_url_corpus(
         {"url": u, "label": lbl, "domain": dom}
         for u, (lbl, dom) in by_url.items()
     ]
+    print(f"  Quarantined {len(conflicting_urls):,} canonical URLs with conflicting labels")
     guard.assert_clean([r["url"] for r in rows], tag="url_corpus")
     return rows
 
@@ -1403,23 +1412,27 @@ def _select_oof_threshold(
     y_true: np.ndarray,
     oof_probs: np.ndarray,
 ) -> dict[str, Any]:
-    """Select decision threshold maximizing recall subject to FPR Wilson 95% upper <= 0.01."""
-    thresholds = np.unique(
-        np.concatenate([np.linspace(0.05, 0.99, 190), np.quantile(oof_probs, np.linspace(0.5, 0.999, 100))])
-    )
-    best_strict: dict[str, Any] | None = None
-    best_fallback: dict[str, Any] | None = None
+    """Select a policy-eligible threshold, or preserve a diagnostic operating point."""
+    if (y_true.ndim != 1 or y_true.shape != oof_probs.shape
+            or set(np.unique(y_true)) != {0, 1}
+            or not np.isfinite(oof_probs).all()
+            or np.any((oof_probs < 0) | (oof_probs > 1))):
+        raise ValueError("threshold selection requires both labels and finite aligned probabilities")
+    order = np.argsort(-oof_probs, kind="stable")
+    scores = oof_probs[order]
+    cumulative_phishing = np.cumsum(y_true[order])
+    last_in_tie = np.flatnonzero(np.r_[scores[:-1] != scores[1:], True])
+    best_strict = None
+    diagnostic = None
 
     pos_total = int((y_true == 1).sum())
     neg_total = int((y_true == 0).sum())
 
-    for th in thresholds:
-        if not (0.01 < th < 0.995):
-            continue
-        pred = (oof_probs >= th).astype(int)
-        tp = int(((pred == 1) & (y_true == 1)).sum())
+    for index in last_in_tie:
+        th = scores[index]
+        tp = int(cumulative_phishing[index])
         fn = pos_total - tp
-        fp = int(((pred == 1) & (y_true == 0)).sum())
+        fp = int(index + 1 - tp)
         tn = neg_total - fp
         rec_lo, rec_hi = wilson_interval(tp, pos_total)
         fpr_lo, fpr_hi = wilson_interval(fp, neg_total)
@@ -1427,6 +1440,7 @@ def _select_oof_threshold(
         fpr = fp / neg_total if neg_total else 1.0
         prec = tp / (tp + fp) if (tp + fp) else 0.0
 
+        eligible = rec_lo >= 0.80 and fpr_hi <= 0.01
         cand = {
             "threshold": float(th),
             "confusion": {"tp": tp, "fp": fp, "tn": tn, "fn": fn},
@@ -1436,45 +1450,18 @@ def _select_oof_threshold(
             "false_positives_per_10000_benign": float(10000.0 * fpr),
             "recall_wilson_95": {"lower": float(rec_lo), "upper": float(rec_hi)},
             "fpr_wilson_95": {"lower": float(fpr_lo), "upper": float(fpr_hi)},
-            "constraint_satisfied": bool(rec_lo >= 0.80 and fpr_hi <= 0.01),
-            "deployment_threshold": True,
+            "constraint_satisfied": eligible,
+            "deployment_threshold": eligible,
         }
-        if fpr_hi <= 0.01 and rec_lo >= 0.80:
-            score_strict = (
-                int(0.20 <= th <= 0.85),
-                round(rec_lo, 4),
-                round(recall, 4),
-                -round(fpr_hi, 5),
-                -abs(float(th) - 0.45),
-            )
+        if eligible:
+            score_strict = (recall, prec, float(th))
             if best_strict is None or score_strict > best_strict[0]:
                 best_strict = (score_strict, cand)
-        if fpr <= 0.01:
-            score_fb = (
-                int(rec_lo >= 0.80),
-                int(0.20 <= th <= 0.85),
-                round(recall, 4),
-                -round(fpr_hi, 5),
-                -abs(float(th) - 0.45),
-            )
-            if best_fallback is None or score_fb > best_fallback[0]:
-                best_fallback = (score_fb, cand)
+        score_diagnostic = (fpr <= 0.01, recall if fpr <= 0.01 else -fpr_hi, prec, float(th))
+        if diagnostic is None or score_diagnostic > diagnostic[0]:
+            diagnostic = (score_diagnostic, cand)
 
-    chosen = (best_strict[1] if best_strict else None) or (best_fallback[1] if best_fallback else None)
-    if chosen is None:
-        chosen = {
-            "threshold": 0.5,
-            "confusion": {"tp": 0, "fp": 0, "tn": neg_total, "fn": pos_total},
-            "recall": 0.0,
-            "precision": 0.0,
-            "false_positive_rate": 0.0,
-            "false_positives_per_10000_benign": 0.0,
-            "recall_wilson_95": {"lower": 0.0, "upper": 1.0},
-            "fpr_wilson_95": {"lower": 0.0, "upper": 1.0},
-            "constraint_satisfied": False,
-            "deployment_threshold": True,
-        }
-    return chosen
+    return (best_strict or diagnostic)[1]
 
 
 def train_fusion_booster(
@@ -1516,7 +1503,10 @@ def train_fusion_booster(
     ev_y = y[eval_mask]
     ev_p = oof_probs[eval_mask]
     op = _select_oof_threshold(ev_y, ev_p)
-    op["selection"] = "validation operating point meeting Wilson 95% recall >= 0.8 and FPR <= 0.01"
+    op["selection"] = (
+        "validation operating point meeting Wilson 95% recall >= 0.8 and FPR <= 0.01"
+        if op["deployment_threshold"] else "development only: no operating point meets both Wilson 95% bounds"
+    )
     op["validation_pr_auc"] = float(average_precision_score(ev_y, ev_p))
     op["validation_roc_auc"] = float(roc_auc_score(ev_y, ev_p))
     op["validation_brier"] = float(brier_score_loss(ev_y, ev_p))
@@ -1615,7 +1605,10 @@ def write_candidate_bundle(
         },
         "deep_url": deep_meta,
         "quick_url": quick_meta,
-        "deployment_threshold": True,
+        "deployment_threshold": all(
+            item.get("constraint_satisfied") is True and item.get("deployment_threshold") is True
+            for item in (quick_meta, deep_meta)
+        ),
     }
     thresholds_path = candidate_out / "thresholds.json"
     thresholds_path.write_text(json.dumps(thresholds_doc, indent=2) + "\n", encoding="utf-8")
@@ -1693,6 +1686,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--no-fetch-feeds", dest="fetch_feeds", action="store_false")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--require-preflight", action="store_true")
+    ap.add_argument("--compare-deep-variants", action="store_true",
+                    help="Compare a regularized deep booster and URL-only diagnostic on the development folds")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
 
@@ -1724,6 +1719,15 @@ def main(argv: list[str] | None = None) -> int:
         v32_dir=args.v32_dir,
         seed=args.seed,
     )
+    # A conflict or eligibility filter can remove an URL that was also present
+    # in the paired corpus. Never fit the visual or fusion model on those rows.
+    url_labels = {row["url"]: row["label"] for row in url_rows}
+    retained = [
+        row for row in mm_records
+        if url_labels.get(row["canonical_url"]) == row["label"]
+    ]
+    logger.info("Excluded %d paired rows without matching URL supervision", len(mm_records) - len(retained))
+    mm_records = retained
     vis_count = sum(1 for r in mm_records if r["visual_available"])
     logger.info(
         "Clean training inventory: %d multimodal (%d benign, %d phish, %d visual), %d URLs (%d benign, %d phish)",
@@ -1753,8 +1757,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.candidate_out.exists():
+        raise FileExistsError(f"Choose a new candidate output directory: {args.candidate_out}")
     excl_summary = export_trained_exclusions(
-        args.training_dir / "trained_exclusions.json",
+        args.candidate_out / "trained_exclusions.json",
         mm_records,
         url_rows,
     )
@@ -1852,6 +1858,37 @@ def main(argv: list[str] | None = None) -> int:
         sample_weight=w_deep,
         seed=args.seed,
     )
+    if args.compare_deep_variants:
+        regularized_params = {
+            **deep_params, "num_leaves": 7, "max_depth": 3,
+            "min_child_samples": 45, "reg_lambda": 4.0,
+        }
+        regularized_booster, regularized_meta, _ = train_fusion_booster(
+            X_deep, y_deep, g_deep, feat_names, mm_full_mask,
+            regularized_params, sample_weight=w_deep, seed=args.seed,
+        )
+        url_column = feat_names.index("url_probability")
+        paired_scores = X_deep[mm_full_mask, url_column]
+        paired_labels = y_deep[mm_full_mask]
+        url_diagnostic = _select_oof_threshold(paired_labels, paired_scores)
+        url_diagnostic["validation_pr_auc"] = float(average_precision_score(paired_labels, paired_scores))
+
+        def rank(candidate):
+            return candidate["deployment_threshold"], candidate["validation_pr_auc"]
+
+        standard_meta = deep_meta
+        selected = "standard"
+        if rank(regularized_meta) > rank(standard_meta):
+            deep_booster, deep_meta = regularized_booster, regularized_meta
+            selected = "regularized"
+        deep_meta = {
+            **deep_meta, "selected_variant": selected,
+            "variant_comparison": {
+                "standard": standard_meta,
+                "regularized": regularized_meta,
+                "url_only_diagnostic": url_diagnostic,
+            },
+        }
     quick_eval_mask = np.ones(len(y_quick), dtype=bool)
     quick_booster, quick_meta, _ = train_fusion_booster(
         X_quick,
@@ -1885,6 +1922,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     summary["trained_exclusions"] = excl_summary
     print(json.dumps(summary, indent=2))
+    if not (quick_meta["deployment_threshold"] and deep_meta["deployment_threshold"]):
+        logger.error("Candidate saved for development: no eligible threshold on one or more scoring paths")
+        return 2
     if args.require_preflight and not preflight_check["passed"]:
         logger.error("Pre-flight OOF check failed: %s", preflight_check["checks"])
         return 2

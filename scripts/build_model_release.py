@@ -101,8 +101,14 @@ def build_release(candidate_dir, candidate_checksums_sha256, evaluation_path, po
         schema_version = 2
         threshold_document = read_json(thresholds_path)
         decision_thresholds = threshold_document.get("decision_thresholds")
-        if threshold_document.get("deployment_threshold") is not True:
-            raise ValueError("qualified path-specific deployment thresholds required")
+        verifier = runtime_module()
+        try:
+            verifier.verify_development_thresholds(
+                threshold_document, evaluation.get("supported_paths", []),
+                strict=verifier.requires_fresh_qualification(evaluation.get("model_version")),
+            )
+        except verifier.ReleaseUnavailable as exc:
+            raise ValueError("qualified path-specific deployment thresholds required") from exc
         fusion_by_path = candidate_contract.get("fusion_by_path")
         if not isinstance(fusion_by_path, dict) or set(fusion_by_path) != set(evaluation.get("supported_paths", [])):
             raise ValueError("v2 candidate requires a fusion artifact for every evaluated path")
@@ -144,8 +150,12 @@ def build_release(candidate_dir, candidate_checksums_sha256, evaluation_path, po
     # Evaluation evidence accompanies its report and is copied immutably into
     # the release; runtime verification checks each semantic digest below.
     evidence_root = Path(evaluation_path).resolve().parent
-    for name in ("registration.json", "holdout.jsonl", "independent_evidence.jsonl",
-                 "predictions.json", "exclusions.json", "source_code.tar.gz", "protocol.json"):
+    evidence_names = ["registration.json", "holdout.jsonl", "independent_evidence.jsonl",
+                      "predictions.json", "exclusions.json", "source_code.tar.gz", "protocol.json"]
+    verifier = runtime_module()
+    if verifier.requires_fresh_qualification(evaluation.get("model_version")):
+        evidence_names.extend(name for name, _ in verifier.QUALIFICATION_REVIEW_FILES.values())
+    for name in evidence_names:
         source = evidence_root / "evidence" / name
         if not source.is_file():
             source = Path(candidate_dir).resolve() / "evidence" / name

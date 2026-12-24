@@ -275,6 +275,11 @@ class Settings(BaseSettings):
     EMAIL_OWNER_USER_ID: str = ""
     EMAIL_ADDRESS: str = ""
     EMAIL_POLLER_TOKEN: str = ""
+    GOOGLE_OAUTH_CLIENT_ID: str = ""
+    GOOGLE_OAUTH_CLIENT_SECRET: str = ""
+    GOOGLE_AUTH_REDIRECT_URI: str = ""
+    GOOGLE_GMAIL_REDIRECT_URI: str = ""
+    GOOGLE_TOKEN_ENCRYPTION_KEY: str = ""
 
     # How many days to retain per-scan artifact directories on the shared
     # volume before the hourly file_cleanup task purges them (finding #8).

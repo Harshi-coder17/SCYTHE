@@ -314,4 +314,6 @@ class ConsistencyEngine:
             "logo": self.compare_logo(browser_vision, sandbox_png_path),
         }
 
-        return self.generate_consistency_report(comparisons)
+        report = self.generate_consistency_report(comparisons)
+        report["sandbox_available"] = sandbox_available is True
+        return report

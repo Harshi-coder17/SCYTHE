@@ -25,6 +25,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services.model_features.url_features import normalize_url  # noqa: E402
+from services.model_release import requires_fresh_qualification, verify_holdout_history  # noqa: E402
 
 SHARED_SOURCES = (
     "services/model_release.py",
@@ -154,14 +155,21 @@ def stage_qualification_env(
 ) -> dict[str, str]:
     candidate_dir = candidate_dir.resolve()
     base_release = base_release.resolve()
+    if (requires_fresh_qualification(model_version)
+            or (base_release / "release_evaluation.json").exists()
+            or (base_release / "evidence/predictions.json").exists()):
+        raise ValueError("historical release staging cannot register a fresh holdout")
+    base_holdout = base_release / "evidence/holdout.jsonl"
+    verify_holdout_history(
+        [json.loads(line) for line in base_holdout.read_text(encoding="utf-8").splitlines() if line.strip()],
+        sha256_file(base_holdout),
+    )
     blob_dirs = [p.resolve() for p in (blobs_dir if isinstance(blobs_dir, (list, tuple)) else [blobs_dir])]
     blob_dirs = [p for p in blob_dirs if p.is_dir()]
     if (base_release / "evidence" / "blobs").is_dir() and (base_release / "evidence" / "blobs").resolve() not in blob_dirs:
         blob_dirs.append((base_release / "evidence" / "blobs").resolve())
     stage_dir = stage_dir.resolve()
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
-    stage_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir.mkdir(parents=True, exist_ok=False)
 
     base_ev = base_release / "evidence"
     # Copy frozen holdout evidence artifacts verbatim
