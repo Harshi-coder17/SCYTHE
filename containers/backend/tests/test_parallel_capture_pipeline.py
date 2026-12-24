@@ -96,9 +96,42 @@ def test_legacy_browser_branch_still_dispatches_exactly_one_sandbox(tmp_path):
     consistency.assert_not_called()
 
 
-def test_allowlisted_legacy_browser_branch_dispatches_only_consistency(tmp_path):
+def test_allowlisted_stage2_still_runs_full_sandbox_chord(tmp_path):
+    output = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(output, format="PNG")
+    request = Stage2Request(url="https://github.com/login", html="<html>fixture</html>",
+                            screenshot_base64=base64.b64encode(output.getvalue()).decode())
+    scan_id = "12345678-1234-4234-a234-123456789abc"
+    database = MagicMock()
+    database.refresh.side_effect = lambda scan: setattr(scan, "id", scan_id)
+    with patch("services.stage2_analysis.settings.SHARED_DIR", str(tmp_path)), \
+         patch("services.stage2_analysis.settings.TRUSTED_ALLOWLIST_DOMAINS", ["github.com"]), \
+         patch("services.stage2_analysis.settings.SANDBOX_PRELIMINARY_THRESHOLD", 0), \
+         patch("services.stage2_analysis.run_cyberintel", return_value={}), \
+         patch("services.stage2_analysis.scan_file_clamav", return_value=(True, "Clean")), \
+         patch("services.url_policy.validate_fetch_url", return_value=None), \
+         patch("celery.chord") as chord, \
+         patch("tasks.browser_features.browser_features_task.delay") as serial:
+        chord.return_value.return_value.id = "allowlisted-job"
+        result = run_stage2_analysis(request, MagicMock(id="user"), database)
+    branches = chord.call_args.args[0]
+    assert [branch.task for branch in branches] == ["tasks.browser_features", "tasks.sandbox_analysis"]
+    assert result.job_id == "allowlisted-job"
+    serial.assert_not_called()
+
+
+def test_allowlisted_legacy_browser_branch_dispatches_sandbox_when_threshold_zero(tmp_path):
     stack, browser, scan_id, folder, sandbox, consistency = _browser_fixture(tmp_path, url="https://trusted.example/")
     with stack:
+        browser.browser_features_task.run(scan_id)
+    sandbox.assert_called_once_with(scan_id)
+    consistency.assert_not_called()
+
+
+def test_low_score_threshold_skips_sandbox_and_marks_consistency_indeterminate(tmp_path):
+    stack, browser, scan_id, folder, sandbox, consistency = _browser_fixture(tmp_path, url="https://unlisted.example/")
+    with stack, \
+         patch.object(browser.settings, "SANDBOX_PRELIMINARY_THRESHOLD", 90):
         browser.browser_features_task.run(scan_id)
     sandbox.assert_not_called()
     consistency.assert_called_once_with(scan_id)

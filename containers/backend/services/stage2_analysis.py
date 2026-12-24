@@ -171,14 +171,55 @@ def run_stage2_analysis(payload: Stage2Request, user, db) -> Stage2Response:
         
         if ci_score >= 75:
             block_path = os.path.join(scan_dir, "cyberintel_block.json")
-            with open(block_path, "w") as f:
+            with open(block_path, "w", encoding="utf-8") as f:
                 json.dump(cyberintel, f, indent=2, default=str)
-                
+
+            explanations = [
+                f"Threat intel flagged {ioc.get('type', 'indicator')}: {ioc.get('detail', ioc.get('value', ''))}"
+                for ioc in iocs
+            ] or ["Blocked by CyberIntel early threat-intelligence gate"]
+            risk_report = {
+                "scan_id": scan_id,
+                "url": url,
+                "risk_score": float(ci_score),
+                "severity": "CRITICAL",
+                "risk_level": "CRITICAL",
+                "is_placeholder": False,
+                "blocked_by_cyberintel": True,
+                "explanations": explanations,
+                "iocs": iocs,
+            }
+            report_path = os.path.join(scan_dir, "risk_report.json")
+            tmp_report = report_path + ".tmp"
+            with open(tmp_report, "w", encoding="utf-8") as rf:
+                json.dump(risk_report, rf, indent=2, default=str)
+            os.replace(tmp_report, report_path)
+
             scan.status = "blocked_by_cyberintel"
             scan.severity = "CRITICAL"
             scan.risk_score = ci_score
             db.commit()
-            
+
+            try:
+                import redis as redis_lib
+                redis_lib.from_url(settings.REDIS_URL).setex(
+                    f"risk:{scan_id}", 3600, json.dumps(risk_report, default=str)
+                )
+            except Exception:
+                logger.warning("[%s] Redis cache unavailable on CyberIntel block", scan_id)
+
+            try:
+                from websocket.websocket_manager import websocket_manager
+                websocket_manager.broadcast_risk_update_sync(scan_id, risk_report, user_id=user.id)
+            except Exception:
+                logger.warning("[%s] WebSocket update unavailable on CyberIntel block", scan_id)
+
+            try:
+                from tasks.alert_pipeline import alert_pipeline_task
+                alert_pipeline_task.delay(scan_id, risk_report)
+            except Exception:
+                logger.exception("[%s] Failed to dispatch alert_pipeline_task on CyberIntel block", scan_id)
+
             return Stage2Response(
                 scan_id=scan_id,
                 job_id="blocked_by_cyberintel",
@@ -209,7 +250,21 @@ def run_stage2_analysis(payload: Stage2Request, user, db) -> Stage2Response:
                     os.remove(p)
                 except OSError:
                     pass
-        if "scanner unavailable" in png_details.lower() or "scanner unavailable" in html_details.lower() or "initializing" in png_details.lower() or "initializing" in html_details.lower():
+        unavailable = (
+            "scanner unavailable" in png_details.lower()
+            or "scanner unavailable" in html_details.lower()
+            or "initializing" in png_details.lower()
+            or "initializing" in html_details.lower()
+        )
+        scan.status = "stage2_scan_unavailable" if unavailable else "stage2_malware_rejected"
+        scan.severity = "UNKNOWN" if unavailable else "CRITICAL"
+        if not unavailable:
+            scan.risk_score = 100.0
+        try:
+            db.commit()
+        except Exception:
+            logger.exception("[%s] Failed persisting ClamAV rejection status", scan_id)
+        if unavailable:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Anti-malware scanner (ClamAV) is currently initializing or unavailable. Please retry shortly.",
@@ -221,14 +276,10 @@ def run_stage2_analysis(payload: Stage2Request, user, db) -> Stage2Response:
     # ── Queue Celery pipeline ─────────────────────────────────────────────
     from tasks.browser_features import browser_features_task
     try:
-        from services.url_policy import hostname_matches
-        from urllib.parse import urlparse
-        hostname = urlparse(url).hostname or ""
-        allowlisted = any(hostname_matches(hostname, domain) for domain in settings.TRUSTED_ALLOWLIST_DOMAINS)
-        # With the default unconditional sandbox policy, independent branches
-        # start together; the immutable callback runs once after both complete.
-        # A nonzero preliminary gate still requires browser features first.
-        if not allowlisted and settings.SANDBOX_PRELIMINARY_THRESHOLD == 0:
+        # Per v10 pipeline specification, Stage 2 / Full Scan always runs both
+        # browser feature extraction and sandbox detonation in parallel unless an
+        # explicit preliminary score threshold gates sandbox dispatch.
+        if settings.SANDBOX_PRELIMINARY_THRESHOLD == 0:
             from celery import chord
             from tasks.sandbox_analysis import sandbox_analysis_task
             from tasks.consistency import consistency_task

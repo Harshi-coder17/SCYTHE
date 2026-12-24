@@ -28,6 +28,11 @@ Output:
 """
 
 
+import logging
+
+logger = logging.getLogger(__name__)
+
+
 class ContentDetector:
 
     def __init__(self):
@@ -58,7 +63,26 @@ class ContentDetector:
 
     def detect(self, email_json):
 
-        content = email_json.get("content", {})
+        raw_content = email_json.get("content", {}) or {}
+        content = dict(raw_content)
+
+        # Backfill detector keys from raw body_text/html_body when legacy parsed.json lacks them
+        signal_keys = (
+            "credential_score", "financial_score", "urgency_score", "spam_score",
+            "html_obfuscation", "hidden_text", "login_form", "javascript_present",
+            "external_resources", "suspicious_keyword_count",
+        )
+        if not any(k in content for k in signal_keys) and (content.get("body_text") or content.get("html_body")):
+            try:
+                from services.email.parser.content_parser import ContentParser
+                computed = ContentParser.analyze_signals(
+                    content.get("body_text", ""),
+                    content.get("html_body", ""),
+                )
+                for key, value in computed.items():
+                    content.setdefault(key, value)
+            except Exception as exc:
+                logger.warning("Failed backfilling content signals via ContentParser: %s", exc)
 
         score = 0
         reasons = []

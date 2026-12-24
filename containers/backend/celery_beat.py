@@ -49,6 +49,7 @@ celery.conf.update(
 # Periodic schedules
 # -------------------------------------------------------
 celery.conf.beat_schedule = {
+    "gmail-mailbox-sync": {"task": "tasks.gmail_schedule", "schedule": 120.0, "options": {"queue": "default", "expires": 115}},
 
     # ── Artifact cleanup (finding #8 fix) ──────────────────────────────────
     # Runs every hour. Walks the shared_scans directory tree and removes:
@@ -83,6 +84,15 @@ celery.conf.beat_schedule = {
         "task": "tasks.db_backup",
         "schedule": crontab(hour=3, minute=0),  # daily at 03:00 UTC
         "kwargs": {"retention_days": 7},
+        "options": {"queue": "default"},
+    },
+
+    # ── Periodic Threat Intelligence Sync (Tier-0 Redis) ───────────────────
+    # Runs every 30 minutes to fetch latest URLhaus & OpenPhish feeds into Redis.
+    "periodic-threat-feed-sync": {
+        "task": "tasks.sync_threat_feeds",
+        "schedule": crontab(minute="*/30"),
+        "kwargs": {"limit_per_feed": 1500},
         "options": {"queue": "default"},
     },
 }

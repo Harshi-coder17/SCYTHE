@@ -10,9 +10,9 @@
 # DOCKER_HOST=tcp://docker_socket_proxy:2375, so it never needs
 # containerd, runc, dockerd, or iptables, all of which docker.io drags
 # in as dependencies for a local daemon this container will never run.
-FROM docker:cli@sha256:1a4c7cb63513f349bdad01fcc6e0f3f2f67d37b9da86f14dc0d4a0942eecda00 AS dockercli
+FROM docker:cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS dockercli
 
-FROM python:3.11-slim@sha256:b7a9e5f6a93d6d4a31f129bbd4bdee69efccb6ded0fb230d78aafaf37af98377
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/*

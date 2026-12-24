@@ -1,0 +1,505 @@
+{
+  "tier_a_100k_quick_url": {
+    "total_urls": 100000,
+    "benign_count": 50000,
+    "phish_count": 50000,
+    "threshold": 0.810952380952381,
+    "elapsed_seconds": 20.34,
+    "throughput_urls_per_sec": 4917.5,
+    "feature_extract_p95_ms": 0.156,
+    "confusion": {
+      "tp": 45853,
+      "fp": 253,
+      "tn": 49747,
+      "fn": 4147
+    },
+    "recall": 0.9171,
+    "recall_wilson95": [
+      0.9146,
+      0.9194
+    ],
+    "fpr": 0.00506,
+    "fpr_wilson95": [
+      0.00447,
+      0.00572
+    ],
+    "precision": 0.9945,
+    "roc_auc": 0.99031,
+    "pr_auc": 0.99175,
+    "by_slice": {
+      "benign_cisa_gov": {
+        "count": 478,
+        "tp": 0,
+        "fp": 0,
+        "tn": 478,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.0
+      },
+      "benign_query_auth": {
+        "count": 27142,
+        "tp": 0,
+        "fp": 67,
+        "tn": 27075,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.0025
+      },
+      "benign_tranco_tail": {
+        "count": 22380,
+        "tp": 0,
+        "fp": 186,
+        "tn": 22194,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.0083
+      },
+      "phish_db_active": {
+        "count": 49931,
+        "tp": 45800,
+        "fp": 0,
+        "tn": 0,
+        "fn": 4131,
+        "recall": 0.9173,
+        "fpr": null
+      },
+      "phish_openphish": {
+        "count": 23,
+        "tp": 22,
+        "fp": 0,
+        "tn": 0,
+        "fn": 1,
+        "recall": 0.9565,
+        "fpr": null
+      },
+      "phish_phishunt": {
+        "count": 46,
+        "tp": 31,
+        "fp": 0,
+        "tn": 0,
+        "fn": 15,
+        "recall": 0.6739,
+        "fpr": null
+      }
+    },
+    "top_20_fps": [
+      {
+        "prob": 0.9827,
+        "url": "https://zomattdigitalmarketingpromotion.shop/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://zithromax24h.sbs/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://zee33betweens.shop/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.towervpn.online/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.snd.click/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.psgp4d.live/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.newxh.live/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.myimg.click/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://www.annvh.shop/about",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://tvoe-porno8.click/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://syncdn12.click/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://star50bests.xyz/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://socialsecuritydeathindexsearch.com/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://sgp168.online/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://sasmediationsolution-conso.fr/login",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://rautenstrauch-joest-museum.de/login",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://prochistka-kanalizacii24.ru/account",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://merchandising-onlineshop.com/",
+        "slice": "benign_tranco_tail"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://globalproseoblogpromotion.shop/login",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9825,
+        "url": "https://gah78rvcn.cc/",
+        "slice": "benign_tranco_tail"
+      }
+    ],
+    "top_20_fns": [
+      {
+        "prob": 0.0081,
+        "url": "http://srwt.ru/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "http://svgsm.cn/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "http://tcred.cn/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "https://difo.nu/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "https://monas.cl/support",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "https://ttyp.io/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0147,
+        "url": "https://www.creditoman-bc.om/signin?returnurl=",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0173,
+        "url": "http://tokoe.im/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0173,
+        "url": "https://edilac.de/meta",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0173,
+        "url": "https://felion.jp/dash",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0173,
+        "url": "https://unimed.in/fuvq",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0174,
+        "url": "https://dishaeye.org/organic",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://j2p.top/facebook/?cmd=login",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://jo4t.co/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://mo5g.me/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://omd2.us/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://oqamq.org/link",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://oxr1.co/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://reyu.mom/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0221,
+        "url": "https://vovmo.com/grid",
+        "slice": "phish_db_active"
+      }
+    ]
+  },
+  "tier_b_500_live_deep": {
+    "status": "completed",
+    "total_urls": 500,
+    "elapsed_seconds": 560.5,
+    "threshold": 0.8606878306878307,
+    "visual_captured": 251,
+    "near_uniform_rejected": 18,
+    "nav_errors": 231,
+    "confusion": {
+      "tp": 215,
+      "fp": 1,
+      "tn": 249,
+      "fn": 35
+    },
+    "recall_all": 0.86,
+    "fpr_all": 0.004,
+    "latency_p50_ms": 4521.1,
+    "latency_p95_ms": 16529.6,
+    "fps": [
+      {
+        "url": "https://vykup-nedvizhimosti-msk.ru/",
+        "label": 0,
+        "slice": "benign_tranco_tail",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9193,
+        "vis_prob": 0.4203,
+        "deep_prob": 0.8975,
+        "pred": 1,
+        "latency_ms": 5244.1
+      }
+    ],
+    "fns": [
+      {
+        "url": "https://rbxcalculatorpro.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.3064,
+        "vis_prob": 0.1014,
+        "deep_prob": 0.0739,
+        "pred": 0,
+        "latency_ms": 9995.6
+      },
+      {
+        "url": "https://www.eprime-retrofacturation.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9332,
+        "vis_prob": 0.0733,
+        "deep_prob": 0.5527,
+        "pred": 0,
+        "latency_ms": 2793.1
+      },
+      {
+        "url": "https://anthropic-globals.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.6206,
+        "vis_prob": null,
+        "deep_prob": 0.4971,
+        "pred": 0,
+        "latency_ms": 62056.0
+      },
+      {
+        "url": "https://googlemeets.live/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.5554,
+        "vis_prob": 0.1652,
+        "deep_prob": 0.2644,
+        "pred": 0,
+        "latency_ms": 5990.5
+      },
+      {
+        "url": "https://coinbasehelpmgmt.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.3064,
+        "vis_prob": 0.174,
+        "deep_prob": 0.0772,
+        "pred": 0,
+        "latency_ms": 5993.6
+      },
+      {
+        "url": "http://microsoft-virtualcompute.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.968,
+        "vis_prob": 0.233,
+        "deep_prob": 0.8183,
+        "pred": 0,
+        "latency_ms": 4666.7
+      },
+      {
+        "url": "https://dpd-norvexa.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.3848,
+        "vis_prob": null,
+        "deep_prob": 0.4646,
+        "pred": 0,
+        "latency_ms": 14993.4
+      },
+      {
+        "url": "http://downloads-outlook.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.6477,
+        "vis_prob": null,
+        "deep_prob": 0.4971,
+        "pred": 0,
+        "latency_ms": 8341.1
+      },
+      {
+        "url": "https://whatsappsd.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.1926,
+        "vis_prob": 0.3729,
+        "deep_prob": 0.141,
+        "pred": 0,
+        "latency_ms": 4371.6
+      },
+      {
+        "url": "http://microsoft-vpshosting.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9559,
+        "vis_prob": 0.2648,
+        "deep_prob": 0.7893,
+        "pred": 0,
+        "latency_ms": 6299.4
+      },
+      {
+        "url": "https://hsbcnetlivechathelp.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.5982,
+        "vis_prob": 0.7254,
+        "deep_prob": 0.5032,
+        "pred": 0,
+        "latency_ms": 3923.1
+      },
+      {
+        "url": "https://hk-whatsapp-live.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.73,
+        "vis_prob": 0.646,
+        "deep_prob": 0.5649,
+        "pred": 0,
+        "latency_ms": 7159.3
+      },
+      {
+        "url": "https://netflixapp.com.cn/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.2532,
+        "vis_prob": null,
+        "deep_prob": 0.1687,
+        "pred": 0,
+        "latency_ms": 16528.3
+      },
+      {
+        "url": "https://icloud-io.com/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.5634,
+        "vis_prob": null,
+        "deep_prob": 0.4753,
+        "pred": 0,
+        "latency_ms": 12610.6
+      },
+      {
+        "url": "https://rbxprime.vip/",
+        "label": 1,
+        "slice": "phish_phishunt",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.7173,
+        "vis_prob": null,
+        "deep_prob": 0.5316,
+        "pred": 0,
+        "latency_ms": 41164.5
+      }
+    ]
+  }
+}

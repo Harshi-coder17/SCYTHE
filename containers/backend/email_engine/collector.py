@@ -18,6 +18,7 @@ import email as email_lib
 import imaplib
 import logging
 import os
+import ssl
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ _AUTH_MODE:     str = os.getenv("EMAIL_AUTH_MODE",    "oauth2")
 
 def _open_connection() -> imaplib.IMAP4_SSL:
     """Open and authenticate an IMAP4_SSL connection, select INBOX."""
-    imap = imaplib.IMAP4_SSL(_IMAP_HOST, 993)
+    imap = imaplib.IMAP4_SSL(_IMAP_HOST, 993, ssl_context=ssl.create_default_context())
 
     if _AUTH_MODE == "oauth2":
         auth_string = (

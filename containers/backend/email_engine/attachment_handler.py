@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 
 _SHARED_DIR: str = getattr(settings, "EMAIL_SHARED_DIR", "/shared/scans")
 
-# Maximum individual attachment size we'll write to disk (10 MB)
-_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# Maximum individual attachment size we'll write to disk (25 MB, aligned with parser)
+_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -189,10 +189,16 @@ def extract_and_save(
         safe_name = _sanitise_filename(att["filename"])
         dest_path = os.path.join(attach_dir, safe_name)
 
-        # If a file with the same safe name already exists, append hash prefix
+        # If a file with the same safe name already exists, disambiguate both safe_name and dest_path
         if os.path.exists(dest_path):
             name_root, ext = os.path.splitext(safe_name)
             safe_name = f"{name_root}_{att['sha256'][:8]}{ext}"
+            dest_path = os.path.join(attach_dir, safe_name)
+            counter = 1
+            while os.path.exists(dest_path):
+                safe_name = f"{name_root}_{att['sha256'][:8]}_{counter}{ext}"
+                dest_path = os.path.join(attach_dir, safe_name)
+                counter += 1
         # Canonical boundary check to prevent path traversal
         canonical_dest = os.path.realpath(dest_path)
         canonical_attach_dir = os.path.realpath(attach_dir)

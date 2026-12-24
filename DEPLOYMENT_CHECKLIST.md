@@ -1,8 +1,15 @@
 # SCYTHE Deployment Checklist
 
 > **Track D — End-to-End Workflow Verification**  
-> Updated: 2026-10-31 | Verified against: local dev stack (13 containers)  
-> Model: `candidate_fusion_v26` | Feature contract: `scythe_fusion_v2`
+> This document contains historical local verification. Follow the current release gates below for deployment.
+
+## Current release gates
+
+1. Freeze the candidate and its scoring code, dependencies, preprocessing, and two thresholds. Register a new domain-disjoint holdout and independent label review ledger before scoring. Require both v10 URL paths to pass the approved policy. Earlier v26–v33 benchmark reports remain historical.
+2. Build and scan the exact image digests planned for rollout. Record disposition for each applicable security finding. Verify model artifacts and keep `MODEL_RELEASE_ENABLED=false` until qualification succeeds.
+3. Verify the local stack, including extension pairing, quick and deep reports, badge and warning behavior, incident deduplication, email and file fixtures, backup restore, and rollback.
+4. For public staging, copy `.env.production.example` to an ignored production environment file and configure certificate and key mounts. Set `SCYTHE_SERVICE_ENV_FILE` to that file. Verify DNS, trusted TLS, expiry, renewal, and reload. Build the extension with `python scripts/build_public_extension.py --origin https://<public-hostname> --output <new-build-directory>`, then configure its actual Chrome ID in `SCYTHE_EXTENSION_ORIGIN`.
+5. Register the exact Google sign-in and Gmail callback URLs in Google Cloud. Test sign-in, then separately test Gmail consent, sync, disconnect, and revocation with a dedicated test mailbox. Keep Google OAuth settings in the ignored environment. The optional operator IMAP mailbox uses separate credentials.
 
 ---
 

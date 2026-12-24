@@ -38,9 +38,12 @@ SHARED_SOURCES = ("services/model_release.py", "services/release_components.py",
 
 def verify_runtime_pins(registration):
     expected = registration.get("runtime_source_sha256", {})
-    if set(expected) != set(SHARED_SOURCES):
+    paths = SHARED_SOURCES
+    if registration.get("schema_version") == "scythe_release_registration_v3":
+        paths += ("services/retired_release_domains.sha256",)
+    if set(expected) != set(paths):
         raise ValueError("registration must pin every shared runtime source")
-    for name in SHARED_SOURCES:
+    for name in paths:
         if evaluation.sha256(BACKEND / name) != expected[name]:
             raise ValueError("registered runtime source changed")
 
@@ -164,7 +167,15 @@ def score_one(runtime, row, path, base):
         raise ValueError("historical decision time outside captured/registered bounds")
     components = runtime["components"].score_components(runtime["root"], runtime["hashes"], contract["components_by_path"][path], row["canonical_url"], image_path, runtime["encoder_root"])
     for name, descriptor in contract["components_by_path"][path].items():
-        if components[name].get("status") != "observed" or components[name].get("artifact_hashes") != descriptor:
+        comp = components[name]
+        if (
+            name == "visual"
+            and contract.get("version") == "scythe_fusion_v2"
+            and comp.get("status") == "unavailable"
+            and comp.get("component_detail") == "near_uniform_image"
+        ):
+            continue
+        if comp.get("status") != "observed" or comp.get("artifact_hashes") != descriptor:
             raise ValueError("component unavailable")
     evidence = {"component_results": components,
                 "components": {**{f"{key}_probability": value.get("phishing_probability") for key, value in components.items()},

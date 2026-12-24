@@ -6,7 +6,7 @@
 # per job, or `docker exec` against a running instance — see
 # ../DOCKER_ARCHITECTURE_IDEATION.md for the two options) and reads the
 # output back off a shared Docker volume.
-FROM python:3.11-slim@sha256:b7a9e5f6a93d6d4a31f129bbd4bdee69efccb6ded0fb230d78aafaf37af98377
+FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 # System deps: only what headless Chromium itself needs to run, plus
 # libzbar0 for QR detection (pyzbar). No Xvfb, no x11vnc, no supervisor
@@ -27,7 +27,7 @@ COPY sandbox/docker/requirements.txt .
 # in ttf-ubuntu-font-family on a Debian "trixie"-based image, which
 # doesn't exist on Debian and fails the build. The apt-get list above
 # already covers what headless Chromium actually needs.
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 # Note: testing/ and batch evaluation harnesses are deliberately excluded
 # from this image so only the single-scan production engine is shipped.
 

@@ -58,7 +58,7 @@ def _user_channel(user_id: str) -> str:
 class WebSocketManager:
     def __init__(self):
         self.worker_id = f"worker:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-        self.browser_connections: Dict[str, WebSocket] = {}
+        self.browser_connections: Dict[str, Dict[int, WebSocket]] = {}
         self.user_connections: Dict[str, Set[WebSocket]] = {}
 
         self._redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
@@ -93,8 +93,9 @@ class WebSocketManager:
         # NOTE: websocket.accept() is called by main.py BEFORE frame-based auth.
         # Calling accept() here again would raise a Starlette RuntimeError
         # ("WebSocket is already accepted"). Do NOT call accept() here.
-        self.browser_connections[scan_id] = websocket
-        logger.info("[%s] browser connected", scan_id)
+        sockets = self.browser_connections.setdefault(scan_id, {})
+        sockets[id(websocket)] = websocket
+        logger.info("[%s] browser connected (count=%d)", scan_id, len(sockets))
 
         # First check Redis cache (or disk fallback) to avoid hanging on late connection
         # if the scan has already finished and published its result (finding #5 / race condition fix).
@@ -107,15 +108,33 @@ class WebSocketManager:
         except Exception:
             logger.exception("[%s] error checking risk cache on browser connect, falling back to pubsub", scan_id)
 
-        self._listen_tasks[f"browser:{scan_id}"] = asyncio.create_task(
+        task_key = f"browser:{scan_id}:{id(websocket)}"
+        prev_task = self._listen_tasks.pop(task_key, None)
+        if prev_task and not prev_task.done():
+            prev_task.cancel()
+        self._listen_tasks[task_key] = asyncio.create_task(
             self._forward_channel(_scan_channel(scan_id), websocket, one_shot=True, timeout_sec=300, scan_id=scan_id)
         )
 
-    def disconnect_browser(self, scan_id: str) -> None:
-        self.browser_connections.pop(scan_id, None)
-        task = self._listen_tasks.pop(f"browser:{scan_id}", None)
-        if task:
-            task.cancel()
+    def disconnect_browser(self, scan_id: str, websocket: Optional[WebSocket] = None) -> None:
+        if websocket is None:
+            sockets = self.browser_connections.pop(scan_id, {})
+            for ws_id in sockets:
+                task = self._listen_tasks.pop(f"browser:{scan_id}:{ws_id}", None)
+                if task:
+                    task.cancel()
+            task = self._listen_tasks.pop(f"browser:{scan_id}", None)
+            if task:
+                task.cancel()
+        else:
+            sockets = self.browser_connections.get(scan_id)
+            if sockets:
+                sockets.pop(id(websocket), None)
+                if not sockets:
+                    self.browser_connections.pop(scan_id, None)
+            task = self._listen_tasks.pop(f"browser:{scan_id}:{id(websocket)}", None)
+            if task:
+                task.cancel()
         logger.info("[%s] browser disconnected", scan_id)
 
     async def connect_user(self, user_id: str, websocket: WebSocket) -> bool:

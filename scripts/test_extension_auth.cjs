@@ -45,13 +45,16 @@ vm.createContext(worker);
 vm.runInContext(fs.readFileSync(path.join(root, "config.js"), "utf8"), worker);
 vm.runInContext(fs.readFileSync(path.join(root, "background.js"), "utf8"), worker);
 const elements = new Map();
+const gridHost = { className: "" };
 const popup = { URL, console, document: { addEventListener: () => {}, querySelectorAll: () => [], getElementById: id => {
-  if (!elements.has(id)) elements.set(id, { textContent: "", style: {}, className: "", classList: { toggle: () => {} } });
+  if (!elements.has(id)) elements.set(id, { textContent: "", style: {}, className: "", classList: { toggle: () => {} }, closest: () => gridHost });
   return elements.get(id);
 } } };
 vm.createContext(popup);
 vm.runInContext(fs.readFileSync(path.join(root, "config.js"), "utf8"), popup);
 vm.runInContext(fs.readFileSync(path.join(root, "popup.js"), "utf8"), popup);
+assert.equal(popup.getGridItem(popup.document.getElementById("gridSSLStatus")), gridHost);
+assert.equal(popup.getGridItem({ parentElement: gridHost }), gridHost);
 popup.renderResult({ riskScore: null, isPlaceholder: true }, "example.org");
 assert.equal(elements.get("heroStatusTitle").textContent, "VERDICT UNAVAILABLE");
 assert.equal(elements.get("heroStatusBadge").textContent, "UNKNOWN");
@@ -116,5 +119,48 @@ assert.equal(elements.get("securityScoreText").textContent, "—");
   worker.fetch = async () => ({ ok: true, json: async () => ({ risk_score: null, is_placeholder: true }) });
   const expired = await worker.handleGetScanResult({ tabId: 9, url: "https://example.org/" }, {});
   assert.equal(expired.riskScore, null, "Expired scan scores cannot survive an unavailable refresh");
-  console.log("Extension auth origin, missing-model, runtime merge, token expiry, protection toggle, stale/inactive document, coalescing and cache-expiry checks passed.");
+
+  // P1.6 hardening checks: 401 Stage 2 clears token, opt-in auto-scan default false, session persistence, manifest scope, warning URL/JSON handling.
+  let removedStage2 = false;
+  chrome.storage.local.remove = () => { removedStage2 = true; };
+  worker.fetch = async () => ({ ok: false, status: 401, text: async () => "Unauthorized" });
+  await assert.rejects(worker.submitStage2Payload(11, "https://example.org/", "", ""), /401/);
+  assert.equal(removedStage2, true, "Stage 2 401 must clear stored auth tokens");
+  assert.equal(await worker.autoDeepScanEnabled(), false, "Auto Stage 2 upload must default off");
+
+  const sessionStore = {};
+  chrome.storage.session = {
+    get: async keys => Object.fromEntries(keys.map(k => [k, sessionStore[k]])),
+    set: async obj => Object.assign(sessionStore, obj),
+  };
+  await new Promise(resolve => listeners[0]({ type: "ALLOW_SITE", url: "https://example.org/warn" }, { tab: { id: 42 } }, resolve));
+  assert.equal(sessionStore.bypassedTabs["42"], "https://example.org/warn");
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+  const authEntry = manifest.content_scripts.find(cs => cs.js.includes("auth-bridge.js"));
+  assert.ok(authEntry && !authEntry.matches.includes("https://*/*"), "auth-bridge must stay scoped to dashboard origins");
+  const mainEntry = manifest.content_scripts.find(cs => cs.js.includes("bdr-main.js"));
+  assert.equal(mainEntry?.world, "MAIN", "bdr-main.js must run in MAIN world");
+
+  const warnDoc = { listeners: [], elements: new Map(), documentElement: { setAttribute: () => {} } };
+  const warnContext = {
+    URL, URLSearchParams, confirm: () => true,
+    window: { location: { search: "?url=javascript:alert(1)&indicators=" + encodeURIComponent('["100% scam"]') }, open: () => {} },
+    chrome: { storage: { sync: { get: (_, cb) => cb({}) }, onChanged: { addListener: () => {} } }, runtime: { sendMessage: () => {} } },
+    document: {
+      documentElement: warnDoc.documentElement,
+      addEventListener: (_, fn) => warnDoc.listeners.push(fn),
+      createElement: () => ({ textContent: "" }),
+      getElementById: id => {
+        if (!warnDoc.elements.has(id)) warnDoc.elements.set(id, { textContent: "", disabled: false, appendChild: () => {} });
+        return warnDoc.elements.get(id);
+      },
+    },
+  };
+  vm.createContext(warnContext);
+  vm.runInContext(fs.readFileSync(path.join(root, "warning.js"), "utf8"), warnContext);
+  warnDoc.listeners.forEach(fn => fn());
+  assert.equal(warnDoc.elements.get("continueBtn").disabled, true, "Non-HTTP(S) URLs must never allow Continue Anyway");
+
+  console.log("Extension auth origin, missing-model, runtime merge, token expiry, protection toggle, stale/inactive document, coalescing, cache-expiry and P1.6 hardening checks passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

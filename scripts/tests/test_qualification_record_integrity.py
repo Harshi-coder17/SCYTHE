@@ -27,12 +27,18 @@ def test_valid_record_uses_frozen_threshold(tmp_path):
 def test_invalid_prediction_records_rejected(tmp_path, mutation):
     h, p, row = inputs(tmp_path)
     records = [row]
-    if mutation == "duplicate": records.append(row.copy())
-    if mutation == "unknown": row["sample_id"] = "other"
-    if mutation == "missing": records = []
-    if mutation == "threshold": row["threshold"] = .1
-    if mutation == "nan": row["probability"] = float("nan")
-    if mutation == "timeout": row["elapsed_ms"] = 60001
+    if mutation == "duplicate":
+        records.append(row.copy())
+    if mutation == "unknown":
+        row["sample_id"] = "other"
+    if mutation == "missing":
+        records = []
+    if mutation == "threshold":
+        row["threshold"] = .1
+    if mutation == "nan":
+        row["probability"] = float("nan")
+    if mutation == "timeout":
+        row["elapsed_ms"] = 60001
     p.write_text(json.dumps(dict(records=records)))
     with pytest.raises(module.ReleaseUnavailable):
         module._recompute_qualification_records(h, p, ["quick_url"], {"quick_url": .5})

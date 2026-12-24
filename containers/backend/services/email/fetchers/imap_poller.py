@@ -1,5 +1,6 @@
 import imaplib
 import email
+import ssl
 import time
 import logging
 
@@ -31,7 +32,8 @@ class IMAPFetcher:
 
         self.imap = imaplib.IMAP4_SSL(
             self.imap_host,
-            993
+            993,
+            ssl_context=ssl.create_default_context(),
         )
 
         auth_string = (

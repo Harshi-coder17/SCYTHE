@@ -20,7 +20,9 @@ _TERMINAL = {"completed", "complete", "failed", "error", "cancelled", "expired",
              "risk_fusion_done", "file_scan_done", "file_scan_failed", "file_scan_unavailable",
              "file_dispatch_failed", "email_scan_done", "email_dispatch_failed",
              "email_risk_fusion_done", "email_investigation_done", "email_investigation_failed",
-             "email_scan_unavailable", "blocked_by_cyberintel", "failed_timeout"}
+             "email_scan_unavailable", "blocked_by_cyberintel", "failed_timeout",
+             "sandbox_malware_detected", "sandbox_scan_unavailable",
+             "stage2_malware_rejected", "stage2_scan_unavailable"}
 
 
 def _timestamp(value):
@@ -78,8 +80,11 @@ def file_cleanup_task(self, retention_days=14, incident_retention_days=None):
         return {**result, "status": "error", "detail": "Cannot scan shared_dir", "errors": 1}
     try:
         with SessionLocal() as db:
-            rows = {row.id: row for row in db.query(Scan).all()}
-            old = db.query(Scan).filter(Scan.created_at <= datetime.fromtimestamp(cutoff, timezone.utc))
+            rows = {
+                row.id: row
+                for row in db.query(Scan.id, Scan.status, Scan.created_at, Scan.updated_at).yield_per(1000)
+            }
+            old = db.query(Scan.id).filter(Scan.created_at <= datetime.fromtimestamp(cutoff, timezone.utc))
             locked = {row.id for row in old.populate_existing().with_for_update(skip_locked=True).all()}
             latest_incident = dict(db.query(Incident.scan_id, func.max(Incident.created_at)).group_by(Incident.scan_id).all())
             eligible = set()
@@ -121,7 +126,14 @@ def file_cleanup_task(self, retention_days=14, incident_retention_days=None):
                     for nested in directory.iterdir():
                         if nested.is_symlink() or not nested.is_dir():
                             continue
-                        if not nested.name or len(nested.name) > 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in nested.name):
+                        if (
+                            not nested.name
+                            or len(nested.name) > 128
+                            or nested.name in {".", ".."}
+                            or ".." in nested.name
+                            or nested.name.startswith(".")
+                            or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-" for c in nested.name)
+                        ):
                             continue
                         ids = _association(nested)
                         if nested.name in rows:
@@ -140,9 +152,10 @@ def file_cleanup_task(self, retention_days=14, incident_retention_days=None):
                         sample.unlink()
                         result["orphans_removed"] += 1
             if not result["errors"]:
-                purge = eligible - recent_artifacts
-                for scan_id in purge:
-                    db.delete(rows[scan_id])
+                purge = sorted(eligible - recent_artifacts)
+                for idx in range(0, len(purge), 500):
+                    batch = purge[idx : idx + 500]
+                    db.query(Scan).filter(Scan.id.in_(batch)).delete(synchronize_session=False)
                 db.flush()
                 result["db_records_removed"] = len(purge)
                 stats = db.query(Statistics).filter(Statistics.id == 1).first()

@@ -16,16 +16,16 @@ async def test_ssrf_guard_blocked_ips():
     # Loopback
     assert _is_blocked_ip("127.0.0.1") is True
     assert _is_blocked_ip("::1") is True
-    
+
     # RFC 1918 Private
     assert _is_blocked_ip("10.0.0.1") is True
     assert _is_blocked_ip("172.16.0.1") is True
     assert _is_blocked_ip("192.168.1.100") is True
-    
+
     # Link-local / Cloud Metadata (169.254.169.254)
     assert _is_blocked_ip("169.254.169.254") is True
     assert _is_blocked_ip("fe80::1") is True
-    
+
     # IPv4-mapped IPv6 private
     assert _is_blocked_ip("::ffff:127.0.0.1") is True
     assert _is_blocked_ip("::ffff:10.0.0.1") is True
@@ -125,3 +125,89 @@ async def test_egress_proxy_handle_client_end_to_end():
         server.close()
         await server.wait_closed()
 
+
+@pytest.mark.asyncio
+async def test_ssrf_guard_rejects_non_http_ws_schemes():
+    for uri in ("file:///etc/passwd", "ftp://8.8.8.8/pub", "gopher://8.8.8.8:6379/_INFO", "javascript:alert(1)"):
+        assert await is_target_allowed(uri) is False
+        assert await is_target_allowed(uri, allow_private_targets=True) is False
+
+
+@pytest.mark.asyncio
+async def test_egress_proxy_ipv6_parsing_port_allowlist_header_cap_and_proxy_strip():
+    import egress_proxy
+
+    assert egress_proxy._parse_connect_target("[2001:db8::1]:443") == ("2001:db8::1", 443)
+    assert egress_proxy._parse_connect_target("[::1]") == ("::1", 443)
+    assert egress_proxy._strip_proxy_headers([b"Host: a.com\r\n", b"Proxy-Authorization: secret\r\n"]) == b"Host: a.com\r\n"
+
+    server = await egress_proxy.start_egress_proxy(port=0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        # 1. Bracketed IPv6 loopback must parse cleanly and return 403
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n\r\n")
+        await writer.drain()
+        assert b"403 Forbidden" in await reader.read(1024)
+        writer.close()
+        await writer.wait_closed()
+
+        # 2. Disallowed CONNECT port 25 -> 403
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT 8.8.8.8:25 HTTP/1.1\r\nHost: 8.8.8.8:25\r\n\r\n")
+        await writer.drain()
+        assert b"403 Forbidden" in await reader.read(1024)
+        writer.close()
+        await writer.wait_closed()
+
+        # 3. Oversized headers -> 431
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET http://8.8.8.8/ HTTP/1.1\r\n")
+        for idx in range(110):
+            writer.write(f"X-Pad-{idx}: value\r\n".encode())
+        writer.write(b"\r\n")
+        await writer.drain()
+        assert b"431 Request Header Fields Too Large" in await reader.read(1024)
+        writer.close()
+        await writer.wait_closed()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_egress_proxy_semaphore_works_across_fresh_event_loops():
+    import egress_proxy
+
+    async def spin_once():
+        srv = await egress_proxy.start_egress_proxy(port=0)
+        p = srv.sockets[0].getsockname()[1]
+        r, w = await asyncio.open_connection("127.0.0.1", p)
+        w.write(b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        await w.drain()
+        resp = await r.read(1024)
+        w.close()
+        await w.wait_closed()
+        srv.close()
+        await srv.wait_closed()
+        return resp
+
+    assert b"403 Forbidden" in asyncio.run(spin_once())
+    assert b"403 Forbidden" in asyncio.run(spin_once())
+
+
+def test_sandbox_resource_caps_and_setup_host_firewall_script():
+    from pathlib import Path
+
+    scan_src = (
+        Path(__file__).resolve().parents[1] / "backend" / "phishing_sandbox_scan.py"
+    ).read_text(encoding="utf-8")
+    assert "MAX_CUMULATIVE_DOWNLOAD_BYTES = 25 * 1024 * 1024" in scan_src
+    assert "MAX_DOM_HTML_BYTES = 10 * 1024 * 1024" in scan_src
+    assert '"service_workers": "block"' in scan_src
+    assert "0o664" not in scan_src
+
+    fw_src = (
+        Path(__file__).resolve().parents[3] / "scripts" / "setup_host_firewall.sh"
+    ).read_text(encoding="utf-8")
+    assert "ip6tables" in fw_src
+    assert "--sandbox-subnet" in fw_src

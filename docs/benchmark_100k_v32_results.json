@@ -1,0 +1,649 @@
+{
+  "tier_a_100k_quick_url": {
+    "total_urls": 100000,
+    "benign_count": 50000,
+    "phish_count": 50000,
+    "threshold": 0.626931216931217,
+    "elapsed_seconds": 16.37,
+    "throughput_urls_per_sec": 6107.4,
+    "feature_extract_p95_ms": 0.105,
+    "confusion": {
+      "tp": 46462,
+      "fp": 13271,
+      "tn": 36729,
+      "fn": 3538
+    },
+    "recall": 0.9292,
+    "recall_wilson95": [
+      0.927,
+      0.9315
+    ],
+    "fpr": 0.26542,
+    "fpr_wilson95": [
+      0.26157,
+      0.26931
+    ],
+    "precision": 0.7778,
+    "roc_auc": 0.94778,
+    "pr_auc": 0.95098,
+    "by_slice": {
+      "benign_cisa_gov": {
+        "count": 1308,
+        "tp": 0,
+        "fp": 0,
+        "tn": 1308,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.0
+      },
+      "benign_query_auth": {
+        "count": 27172,
+        "tp": 0,
+        "fp": 12850,
+        "tn": 14322,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.4729
+      },
+      "benign_tranco_tail": {
+        "count": 21520,
+        "tp": 0,
+        "fp": 421,
+        "tn": 21099,
+        "fn": 0,
+        "recall": null,
+        "fpr": 0.0196
+      },
+      "phish_db_active": {
+        "count": 49037,
+        "tp": 45678,
+        "fp": 0,
+        "tn": 0,
+        "fn": 3359,
+        "recall": 0.9315,
+        "fpr": null
+      },
+      "phish_openphish": {
+        "count": 297,
+        "tp": 284,
+        "fp": 0,
+        "tn": 0,
+        "fn": 13,
+        "recall": 0.9562,
+        "fpr": null
+      },
+      "phish_phishunt": {
+        "count": 666,
+        "tp": 500,
+        "fp": 0,
+        "tn": 0,
+        "fn": 166,
+        "recall": 0.7508,
+        "fpr": null
+      }
+    },
+    "top_20_fps": [
+      {
+        "prob": 0.9967,
+        "url": "http://zomato.joburg/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://www.gob.ec/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://wuxiabox.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://wjgslb.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://vopurit0amused.org/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://unisza.edu.my/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://ptoamtoucoay.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://pbh.gov.br/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://open.online/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://oireachtas.ie/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://njjjmrbq.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://mqdngd.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://mamamia.com.au/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://kusodino.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://kk.no/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://jgdj2.cc/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://igrice123.rs/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://hnfxjt.com/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://hmb.gov.tr/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      },
+      {
+        "prob": 0.9967,
+        "url": "http://fuck-rkn.xyz/oauth/authorize?client_id=web&scope=openid",
+        "slice": "benign_query_auth"
+      }
+    ],
+    "top_20_fns": [
+      {
+        "prob": 0.0103,
+        "url": "http://secrets20.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "http://spinevn20.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "http://sun12.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "http://wwwakak88.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://cacu.dev/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://cordesair.com/logine",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://cryepto.com/signin",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://d0tz1i.cn/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://dbs65.one/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://dllklbd.com/banking",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://doc67.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://hj88.pink/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://j7nn.in/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://kshmsk.cz/wallet",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://lamareisen.com/secure",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://mainappchain.com/wallets",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://nuwio.com/",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://payee-confirm.co/secure",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://posthelpv.com/verify",
+        "slice": "phish_db_active"
+      },
+      {
+        "prob": 0.0103,
+        "url": "https://qpsg.us/",
+        "slice": "phish_db_active"
+      }
+    ]
+  },
+  "tier_b_500_live_deep": {
+    "status": "completed",
+    "total_urls": 500,
+    "elapsed_seconds": 584.29,
+    "threshold": 0.820899470899471,
+    "visual_captured": 375,
+    "near_uniform_rejected": 9,
+    "nav_errors": 116,
+    "confusion": {
+      "tp": 237,
+      "fp": 33,
+      "tn": 217,
+      "fn": 13
+    },
+    "recall_all": 0.948,
+    "fpr_all": 0.132,
+    "latency_p50_ms": 5397.5,
+    "latency_p95_ms": 14732.3,
+    "fps": [
+      {
+        "url": "https://pterodactyl.io/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9888,
+        "vis_prob": 0.5807,
+        "deep_prob": 0.9563,
+        "pred": 1,
+        "latency_ms": 6140.5
+      },
+      {
+        "url": "https://blog5.net/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.992,
+        "vis_prob": 0.5139,
+        "deep_prob": 0.957,
+        "pred": 1,
+        "latency_ms": 4391.2
+      },
+      {
+        "url": "https://stabroeknews.com/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.985,
+        "vis_prob": 0.3563,
+        "deep_prob": 0.8666,
+        "pred": 1,
+        "latency_ms": 3405.2
+      },
+      {
+        "url": "https://kiabi.es/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9935,
+        "vis_prob": 0.7122,
+        "deep_prob": 0.9623,
+        "pred": 1,
+        "latency_ms": 7435.4
+      },
+      {
+        "url": "https://technetbloggers.de/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9908,
+        "vis_prob": 0.2893,
+        "deep_prob": 0.8542,
+        "pred": 1,
+        "latency_ms": 8638.8
+      },
+      {
+        "url": "https://juneyaoair.com/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.9935,
+        "vis_prob": null,
+        "deep_prob": 0.8961,
+        "pred": 1,
+        "latency_ms": 745.7
+      },
+      {
+        "url": "https://loreal-paris.es/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9886,
+        "vis_prob": 0.648,
+        "deep_prob": 0.9563,
+        "pred": 1,
+        "latency_ms": 22836.0
+      },
+      {
+        "url": "https://acronis.work/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9937,
+        "vis_prob": 0.7804,
+        "deep_prob": 0.9623,
+        "pred": 1,
+        "latency_ms": 6524.6
+      },
+      {
+        "url": "https://lalal.ai/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9764,
+        "vis_prob": 0.4596,
+        "deep_prob": 0.95,
+        "pred": 1,
+        "latency_ms": 3883.2
+      },
+      {
+        "url": "https://ewe-ip-backbone.de/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.9945,
+        "vis_prob": null,
+        "deep_prob": 0.8961,
+        "pred": 1,
+        "latency_ms": 787.9
+      },
+      {
+        "url": "http://overblog.com/search?q=cloud+security",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "nav_err:TimeoutError",
+        "vis_avail": 0,
+        "url_prob": 0.9615,
+        "vis_prob": null,
+        "deep_prob": 0.869,
+        "pred": 1,
+        "latency_ms": 10670.9
+      },
+      {
+        "url": "https://myesr.org/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9953,
+        "vis_prob": 0.5168,
+        "deep_prob": 0.9676,
+        "pred": 1,
+        "latency_ms": 11698.2
+      },
+      {
+        "url": "https://lunion.fr/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9917,
+        "vis_prob": 0.6163,
+        "deep_prob": 0.9585,
+        "pred": 1,
+        "latency_ms": 7876.3
+      },
+      {
+        "url": "http://bloggerswise.com/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9981,
+        "vis_prob": 0.4524,
+        "deep_prob": 0.965,
+        "pred": 1,
+        "latency_ms": 10451.5
+      },
+      {
+        "url": "https://promobit.com.br/oauth/authorize?client_id=web&scope=openid",
+        "label": 0,
+        "slice": "benign_query_auth",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9848,
+        "vis_prob": 0.6583,
+        "deep_prob": 0.9563,
+        "pred": 1,
+        "latency_ms": 11956.6
+      }
+    ],
+    "fns": [
+      {
+        "url": "https://harborharbor.digital/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.2291,
+        "vis_prob": null,
+        "deep_prob": 0.0379,
+        "pred": 0,
+        "latency_ms": 1554.8
+      },
+      {
+        "url": "https://trackcolispost.com/recettes.php",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9662,
+        "vis_prob": 0.2112,
+        "deep_prob": 0.7298,
+        "pred": 0,
+        "latency_ms": 6686.0
+      },
+      {
+        "url": "https://charterlinkz.info/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.0536,
+        "vis_prob": 0.6894,
+        "deep_prob": 0.0265,
+        "pred": 0,
+        "latency_ms": 2636.3
+      },
+      {
+        "url": "http://netfiix.sbs/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.2262,
+        "vis_prob": 0.5285,
+        "deep_prob": 0.0969,
+        "pred": 0,
+        "latency_ms": 2164.4
+      },
+      {
+        "url": "http://att-bills.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.0744,
+        "vis_prob": null,
+        "deep_prob": 0.0125,
+        "pred": 0,
+        "latency_ms": 1153.0
+      },
+      {
+        "url": "https://paypal-support-portal.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.7208,
+        "vis_prob": 0.3407,
+        "deep_prob": 0.3711,
+        "pred": 0,
+        "latency_ms": 8697.6
+      },
+      {
+        "url": "https://www.pedidodahora.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.1502,
+        "vis_prob": 0.1239,
+        "deep_prob": 0.0134,
+        "pred": 0,
+        "latency_ms": 9737.6
+      },
+      {
+        "url": "https://luffypiece.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.0306,
+        "vis_prob": 0.3407,
+        "deep_prob": 0.0097,
+        "pred": 0,
+        "latency_ms": 5856.4
+      },
+      {
+        "url": "http://wss-shunli.vip/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.3467,
+        "vis_prob": 0.1982,
+        "deep_prob": 0.0402,
+        "pred": 0,
+        "latency_ms": 7740.8
+      },
+      {
+        "url": "https://cdpsx.eventzones.de/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.9366,
+        "vis_prob": 0.1188,
+        "deep_prob": 0.7694,
+        "pred": 0,
+        "latency_ms": 6015.8
+      },
+      {
+        "url": "https://www.shoywl.com/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.1657,
+        "vis_prob": null,
+        "deep_prob": 0.0368,
+        "pred": 0,
+        "latency_ms": 1710.7
+      },
+      {
+        "url": "https://www.bat365.cc/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "nav_err:Error",
+        "vis_avail": 0,
+        "url_prob": 0.5935,
+        "vis_prob": null,
+        "deep_prob": 0.3437,
+        "pred": 0,
+        "latency_ms": 683.7
+      },
+      {
+        "url": "http://www.bet365win.app/",
+        "label": 1,
+        "slice": "phish_openphish",
+        "capture_state": "ok",
+        "vis_avail": 1,
+        "url_prob": 0.2761,
+        "vis_prob": 0.3591,
+        "deep_prob": 0.0998,
+        "pred": 0,
+        "latency_ms": 5752.3
+      }
+    ]
+  }
+}

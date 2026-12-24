@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 import logging
@@ -42,7 +43,25 @@ def get_redis_client():
 PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = getattr(settings, "PASSWORD_RESET_EXPIRE_MINUTES", 15)
 EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS = getattr(settings, "EMAIL_VERIFICATION_EXPIRE_HOURS", 24)
 
-_local_revoked_jtis: set[str] = set()
+_MAX_LOCAL_REVOKED_JTIS = 10000
+
+
+class _BoundedJtiSet(OrderedDict):
+    """Set-compatible bounded LRU store preserving .add/.discard/.clear."""
+
+    def add(self, jti: str) -> None:
+        if jti in self:
+            self.move_to_end(jti)
+            return
+        self[jti] = None
+        while len(self) > _MAX_LOCAL_REVOKED_JTIS:
+            self.popitem(last=False)
+
+    def discard(self, jti: str) -> None:
+        self.pop(jti, None)
+
+
+_local_revoked_jtis = _BoundedJtiSet()
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -194,9 +213,8 @@ def decode_access_token(token: str, db=None) -> dict:
         audience="scythe-clients",
     )
     jti = payload.get("jti")
-    if jti:
-        if is_token_revoked(jti, db=db):
-            raise JWTError("Token has been revoked")
+    if not jti or is_token_revoked(jti, db=db):
+        raise JWTError("Token has been revoked")
     return payload
 
 
@@ -216,9 +234,8 @@ def decode_password_reset_token(token: str, db=None) -> dict:
         raise JWTError("Invalid token scope for password reset")
 
     jti = payload.get("jti")
-    if jti:
-        if is_token_revoked(jti, db=db):
-            raise JWTError("Token has been revoked")
+    if not jti or is_token_revoked(jti, db=db):
+        raise JWTError("Token has been revoked")
 
     return payload
 
@@ -240,9 +257,8 @@ def decode_email_verification_token(token: str, db=None) -> dict:
         raise JWTError("Invalid token scope for email verification")
 
     jti = payload.get("jti")
-    if jti:
-        if is_token_revoked(jti, db=db):
-            raise JWTError("Token has been revoked")
+    if not jti or is_token_revoked(jti, db=db):
+        raise JWTError("Token has been revoked")
 
     return payload
 

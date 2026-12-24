@@ -1,5 +1,47 @@
 # Security & Vulnerability Advisory Assessment
 
+## December 2026 rebuild status
+
+High and Critical Trivy scans passed for the rebuilt Nginx, Redis, socket
+proxy, ClamAV, sandbox network holder, and PostgreSQL images. PostgreSQL's
+wrapper uses the native Alpine privilege drop helper. Verify initialization,
+persistence, and backup restoration against the final images before rollout.
+
+The backend, worker, runner, inference, and browser sandbox were rebuilt and
+scanned with Trivy 0.76.1 after updating the dependency locks. All five builds
+succeeded. The image security gate remains open for all five.
+
+| Image | SHA-256 prefix | High | Critical |
+| --- | --- | ---: | ---: |
+| Backend | `339e399477d0` | 66 | 0 |
+| Worker | `8fca6ef6556f` | 95 | 1 |
+| Runner | `cbb5cd3b4bc0` | 53 | 0 |
+| Inference | `df65c64b6aa3` | 82 | 0 |
+| Browser sandbox | `d615cdee217c` | 91 | 1 |
+
+Counts are package findings and may include repeated advisory IDs. Trivy
+reported no fixed version for these findings. Outstanding findings include
+Debian libxml2 CVE-2026-6653 in the worker and sandbox, and LightGBM
+CVE-2026-92786 in the backend, worker, and inference images. LightGBM 4.7.0
+is also in the published affected range. [Debian security tracker](https://security-tracker.debian.org/tracker/CVE-2026-6653) · [LightGBM CVE record](https://www.cve.org/CVERecord?id=CVE-2026-92786)
+
+The Python dependency audit passed with its configured dispositions. The
+rebuilt browser sandbox completed an offline Chromium
+screenshot, the runner Docker client started, and the worker imported the
+Gmail task with mail-parser 4.6.3. These checks cover individual images.
+
+The local report directories are under TEMP as
+`scythe-image-update-final-scan`, `scythe-image-update-postgres-scan`,
+`scythe-image-update-final-deps-v2`, and `scythe-image-final-batch-20261224`.
+
+The later Ubuntu worker candidate `74655aa80477` reported one High LightGBM
+finding and zero Critical findings. Required imports and OpenCV QR fallback
+passed offline. The worker remains a compatibility candidate. The exact scan
+is under TEMP in `scythe-ubuntu-worker-exact-handoff`. An Ubuntu browser
+prototype cleared the image scan but changed screenshot pixels in a
+multilingual fixture. The deployed browser requires parity checks before a
+base-image migration.
+
 ## 1. Executive Summary
 
 ### Current update — 21 October 2026

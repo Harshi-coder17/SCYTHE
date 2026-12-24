@@ -40,7 +40,7 @@ function field(label, type, name, required = true) {
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (token()) headers.set("Authorization", `Bearer ${token()}`);
-  const response = await fetch(API + path, { ...options, headers, credentials: "omit", cache: "no-store" });
+  const response = await fetch(API + path, { ...options, headers, credentials: options.credentials || "omit", cache: "no-store" });
   if (response.status === 401) {
     clearSession();
     throw new Error("Your session is unavailable or expired. Sign in again.");
@@ -63,9 +63,17 @@ function updateSession() {
   document.getElementById("session").textContent = token() ? `Signed in as ${sessionStorage.getItem("scythe_email") || "analyst"}` : "Not signed in";
   document.getElementById("auth-link").textContent = token() ? "Account" : "Sign in";
 }
+function readRecentScans() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 function remember(id) {
   if (!uuid(id)) return;
-  const recent = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]");
+  const recent = readRecentScans();
   sessionStorage.setItem("scythe_recent_scans", JSON.stringify([id, ...recent.filter(item => item !== id)].slice(0, 30)));
 }
 function reportLink(id) {
@@ -129,10 +137,41 @@ function authPage() {
   })));
   form.append(node("p", "New passwords need at least 12 characters, upper/lowercase, a digit and a symbol. Common or breached passwords are rejected.", "muted"));
   app.append(form);
+  request("/auth/google/status").then(status => {
+    if (!status.enabled) return;
+    const link = node("a", "Continue with Google", "btn");
+    link.href = "/api/auth/google/start";
+    form.append(link);
+  }).catch(() => {});
+  finishGoogleFlow("/auth/google/finish", result => {
+    if (!result.access_token) throw new Error("Authentication returned no token.");
+    clearSession();
+    sessionStorage.setItem(TOKEN_KEY, result.access_token);
+    sessionStorage.setItem("scythe_email", result.email);
+    location.replace("dashboard.html");
+  });
+}
+
+function finishGoogleFlow(endpoint, onSuccess) {
+  const fragment = location.hash;
+  if (fragment === "#google_error") {
+    history.replaceState(null, "", location.pathname + location.search);
+    notice("Google authorization did not complete.");
+    return;
+  }
+  const ticket = new URLSearchParams(fragment.slice(1)).get("google_ticket");
+  if (!ticket) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  guarded(async () => onSuccess(await request(endpoint, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket }),
+  })));
 }
 function dashboardPage() {
   heading("Your scan workspace", "Only authenticated server results are shown. No sample incidents or confidence values are included.");
-  const recent = JSON.parse(sessionStorage.getItem("scythe_recent_scans") || "[]").filter(uuid);
+  const recent = readRecentScans().filter(uuid);
   app.append(node("h2", "Your scan history"));
   const output = node("section");
   let nextOffset = 0;
@@ -218,15 +257,17 @@ function reportPage() {
     const value = id.lastChild.value.trim();
     if (!uuid(value)) throw new Error("Enter a valid UUID scan ID.");
     const data = await request(`/scans/${value}`); remember(value);
-    clearInterval(polling);
-    if (!data.risk_report && !/failed|unavailable|done|complete/i.test(data.status || "") && refreshCount < 60) {
-      polling = setTimeout(() => { refreshCount += 1; guarded(load); }, 5000);
+    clearTimeout(polling);
+    const isTerminal = /quick_scan_done|risk_fusion_done|file_scan_done|email_scan_done|alert_pipeline_done|blocked_by_cyberintel|failed|unavailable|complete|cancelled|expired/i.test(data.status || "") || Boolean(data.risk_report);
+    if (!isTerminal && refreshCount < 60) {
+      polling = setTimeout(() => { refreshCount += 1; guarded(load); }, 3000);
     }
     output.replaceChildren(node("p", `Status: ${data.status || "unavailable"}`, "badge"), node("p", data.url || "File scan"), verdict(data.risk_report || data), details(data));
-    if (!data.risk_report) output.append(node("p", "A final risk report is not available yet. Refresh while the scan is processing.", "muted"));
+    if (!data.risk_report && !isTerminal) output.append(node("p", "A final risk report is not available yet. Refresh while the scan is processing.", "muted"));
     evidence.replaceChildren(node("h2", "Available evidence"), node("p", "Select an artifact to retrieve it with your authenticated session. A missing artifact is reported explicitly.", "muted"));
     const actions = node("div", undefined, "actions");
-    artifacts.forEach(name => actions.append(button(name, () => guarded(async () => {
+    const visibleArtifacts = (data.status === "quick_scan_done" || data.risk_report?.scan_type === "file") ? ["risk_report.json"] : artifacts;
+    visibleArtifacts.forEach(name => actions.append(button(name, () => guarded(async () => {
       const blob = await request(`/scans/${value}/artifacts/${name}`, { blob: true });
       preview.replaceChildren(node("h2", name));
       if (name.endsWith(".png")) {
@@ -249,32 +290,82 @@ function reportPage() {
   if (id.lastChild.value) guarded(load, submit);
 }
 function emailPage() {
-  heading("Mailbox investigations", "Only messages authorized for your account appear here. Mailbox ingestion must be configured by an administrator.");
+  heading("Mailbox investigations", "Only messages authorized for your account appear here.");
   const output = node("section");
+  const mailbox = node("section", undefined, "card");
+  const upload = node("form", undefined, "card");
+  const fileField = field("Upload email", "file", "email_file");
+  fileField.lastChild.accept = ".eml,message/rfc822";
+  const uploadButton = node("button", "Investigate email");
+  uploadButton.type = "submit";
+  upload.append(fileField, uploadButton);
+  upload.addEventListener("submit", event => {
+    event.preventDefault();
+    guarded(async () => {
+      const file = fileField.lastChild.files[0];
+      if (!file || !file.size || file.size > 25 * 1024 * 1024) throw new Error("Choose an EML file up to 25 MiB.");
+      await request("/email/upload", { method: "POST", headers: { "Content-Type": "message/rfc822" }, body: file });
+      upload.reset();
+      notice("Email investigation queued.");
+      await load();
+    }, uploadButton);
+  });
+  async function loadMailbox() {
+    const status = await request("/email/google/status");
+    mailbox.hidden = !status.enabled && !status.connected;
+    mailbox.replaceChildren(node("h2", "Gmail connection"));
+    if (status.connected) {
+      mailbox.append(node("p", status.email_address), button("Sync now", () => guarded(async () => {
+        await request("/email/google/sync", { method: "POST" });
+        notice("Gmail sync queued. Refresh the mailbox to see new messages.");
+      })), button("Disconnect", () => guarded(async () => {
+        const result = await request("/email/google/disconnect", { method: "DELETE" });
+        notice(result.google_revoked === false ? "Disconnected from SCYTHE. Remove access in your Google Account to revoke Google's grant." : "Gmail disconnected.");
+        await loadMailbox();
+      })));
+    } else if (status.enabled) {
+      mailbox.append(button("Connect Gmail", () => guarded(async () => {
+        const result = await request("/email/google/connect", { method: "POST", credentials: "same-origin" });
+        const destination = new URL(result.authorization_url);
+        if (destination.origin !== "https://accounts.google.com") throw new Error("Invalid Google authorization destination.");
+        location.assign(destination.href);
+      })));
+    }
+  }
   async function load() {
     const data = await request("/email"); output.replaceChildren();
     if (!data.emails?.length) output.append(node("p", "No authorized ingested emails are available.", "muted"));
     (data.emails || []).forEach(email => {
       const card = node("div", undefined, "card"); card.append(node("h2", email.subject || "No subject"), node("p", email.from_address || "Sender unavailable"), node("p", `Status: ${email.status || "unavailable"}`));
       if (email.risk_report) card.append(verdict(email.risk_report));
-      card.append(button("View recorded evidence", () => guarded(async () => {
+      const cardActions = node("div", undefined, "actions");
+      cardActions.append(button("View recorded evidence", () => guarded(async () => {
         const detail = await request(`/email/${encodeURIComponent(email.email_id)}`); card.append(details(detail, "Email evidence"));
       })));
-      card.append(button("Investigate", () => guarded(async () => {
+      cardActions.append(button("Investigate", () => guarded(async () => {
         const result = await request("/email/investigate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email_id: email.email_id }) });
         notice(`Investigation queued: ${result.email_id}. Refresh to inspect completion.`);
       })));
-      if (email.scan_id && uuid(email.scan_id)) card.append(reportLink(email.scan_id));
+      if (email.scan_id && uuid(email.scan_id)) cardActions.append(reportLink(email.scan_id));
+      card.append(cardActions);
       output.append(card);
     });
   }
-  app.append(button("Refresh mailbox", () => guarded(load)), output); guarded(load);
+  mailbox.hidden = true;
+  app.append(mailbox, upload, button("Refresh mailbox", () => guarded(load)), output);
+  guarded(load);
+  guarded(loadMailbox);
+  finishGoogleFlow("/email/google/finish", async () => {
+    await loadMailbox();
+    notice("Gmail connected.");
+  });
 }
 function settingsPage() {
   heading("Local settings", "The dashboard uses this HTTPS origin. Operational policies and model configuration are managed on the server.");
   app.append(node("p", `API origin: ${location.origin}`));
   app.append(node("p", "Authentication is kept in this tab's session storage. No security policy or incident threshold is changed by this page.", "muted"));
-  app.append(button("Connect signed-in browser extension", () => {
+  const actions = node("div", undefined, "actions");
+  actions.append(button("Connect signed-in browser extension", () => {
     if (!token()) { notice("Sign in first.", true); return; }
     let acknowledged = false;
     const listener = event => {
@@ -285,9 +376,15 @@ function settingsPage() {
     window.postMessage({ type: "SCYTHE_AUTH_CONNECT", token: token(), email: sessionStorage.getItem("scythe_email") }, location.origin);
     setTimeout(() => { window.removeEventListener("message", listener); if (!acknowledged) notice("No extension acknowledgement. Install or reload the extension, and configure its origin to match this page.", true); }, 2000);
   }));
-  app.append(button("Sign out and revoke token", () => guarded(async () => {
-    await request("/auth/logout", { method: "POST" }); clearSession(); notice("Signed out; the server token was revoked.");
+  actions.append(button("Sign out and revoke token", () => guarded(async () => {
+    try {
+      await request("/auth/logout", { method: "POST" });
+      notice("Signed out; the server token was revoked.");
+    } finally {
+      clearSession();
+    }
   })));
+  app.append(actions);
 }
 // Retire persistent dashboard credentials from the previous mock prototype.
 localStorage.removeItem(TOKEN_KEY);
@@ -295,9 +392,9 @@ localStorage.removeItem("scythe_email");
 updateSession();
 if (page !== "auth" && page !== "home" && !token()) {
   heading("Sign in required", "Sign in before submitting scans or viewing private reports.");
-  const link = node("a", "Open sign in"); link.href = "auth.html?next=" + encodeURIComponent(location.pathname + location.search); app.append(link);
-} else ({ auth: authPage, home: () => { heading("SCYTHE", "Inspect URL, file and email evidence through your authenticated analyst workspace."); const link = node("a", "Open dashboard"); link.href = "dashboard.html"; app.append(link); }, dashboard: dashboardPage, scan: scanPage, report: reportPage, email: emailPage, settings: settingsPage }[page] || dashboardPage)();
-window.addEventListener("pagehide", () => { clearInterval(polling); objectUrls.forEach(url => URL.revokeObjectURL(url)); });
+  const link = node("a", "Open sign in", "btn"); link.href = "auth.html?next=" + encodeURIComponent(location.pathname + location.search); app.append(link);
+} else ({ auth: authPage, home: () => { heading("SCYTHE", "Inspect URL, file and email evidence through your authenticated analyst workspace."); const link = node("a", "Open dashboard", "btn"); link.href = "dashboard.html"; app.append(link); }, loading: () => { heading("Loading workspace", "Preparing your authenticated SCYTHE workspace…"); const link = node("a", "Open dashboard", "btn"); link.href = "dashboard.html"; app.append(link); }, dashboard: dashboardPage, scan: scanPage, report: reportPage, email: emailPage, settings: settingsPage }[page] || dashboardPage)();
+window.addEventListener("pagehide", () => { clearTimeout(polling); objectUrls.forEach(url => URL.revokeObjectURL(url)); });
 // Browser back/forward snapshots must re-check session state instead of
 // restoring private report DOM after sign-out or an account switch.
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });

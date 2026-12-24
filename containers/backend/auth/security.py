@@ -68,12 +68,7 @@ def check_account_lockout(email: str, client_ip: str = "") -> bool:
         global_threshold = getattr(settings, "MAX_GLOBAL_LOGIN_ATTEMPTS", settings.MAX_LOGIN_ATTEMPTS * 5)
         if global_attempts and int(global_attempts) >= global_threshold:
             logger.critical("ALERT [CREDENTIAL_STUFFING]: Account %s targeted by distributed login storm (%s attempts)", email, global_attempts)
-            # If client_ip is provided, only lock out IPs that participated in the failures
-            if client_ip:
-                if ip_attempts and int(ip_attempts) > 0:
-                    return True
-            else:
-                return True
+            return True
 
         return False
     except redis.exceptions.RedisError as e:

@@ -1,11 +1,87 @@
 """Passive isolated browser capture using the same DNS-pinning egress boundary."""
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import time
 from urllib.parse import urldefrag
 from egress_proxy import start_egress_proxy
 from ssrf_guard import is_target_allowed
+
+
+async def _wait_for_paint_and_hydration(page, max_ms: int = 2500) -> None:
+    """Wait up to max_ms for fonts, initial paint (2x rAF), and SPA hydration."""
+    deadline = time.monotonic() + (max_ms / 1000.0)
+
+    async def _settle() -> None:
+        remaining_ms = max(50, int((deadline - time.monotonic()) * 1000))
+        await page.evaluate(
+            """async (timeoutMs) => {
+                const deadlineMs = Date.now() + timeoutMs;
+                const raceTimeout = (promise, ms) => Promise.race([
+                    promise.catch(() => undefined),
+                    new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))),
+                ]);
+                if (document.fonts && document.fonts.ready) {
+                    await raceTimeout(document.fonts.ready, deadlineMs - Date.now());
+                }
+                await raceTimeout(
+                    new Promise((resolve) => {
+                        if (typeof requestAnimationFrame === "function") {
+                            requestAnimationFrame(() => requestAnimationFrame(resolve));
+                        } else {
+                            setTimeout(resolve, 16);
+                        }
+                    }),
+                    Math.min(250, Math.max(0, deadlineMs - Date.now()))
+                );
+            }""",
+            remaining_ms,
+        )
+
+        waited = False
+        while time.monotonic() < deadline:
+            state = await page.evaluate(
+                """() => {
+                    const ready = document.readyState === "complete";
+                    const roots = Array.from(document.querySelectorAll("#root, #app, #__next"));
+                    const hasEmptyRoot = roots.some(
+                        (el) => el.childElementCount === 0 && (el.textContent || "").trim().length === 0
+                    );
+                    return { ready, hasEmptyRoot };
+                }"""
+            )
+            if state.get("ready") and not state.get("hasEmptyRoot"):
+                break
+            slice_sec = min(0.15, deadline - time.monotonic())
+            if slice_sec <= 0:
+                break
+            waited = True
+            await asyncio.sleep(slice_sec)
+
+        if waited and time.monotonic() < deadline:
+            final_ms = max(16, int((deadline - time.monotonic()) * 1000))
+            await page.evaluate(
+                """async (timeoutMs) => {
+                    await Promise.race([
+                        new Promise((resolve) => {
+                            if (typeof requestAnimationFrame === "function") {
+                                requestAnimationFrame(() => resolve());
+                            } else {
+                                setTimeout(resolve, 16);
+                            }
+                        }),
+                        new Promise((resolve) => setTimeout(resolve, Math.min(200, Math.max(0, timeoutMs)))),
+                    ]);
+                }""",
+                final_ms,
+            )
+
+    try:
+        await asyncio.wait_for(_settle(), timeout=max_ms / 1000.0)
+    except (asyncio.TimeoutError, Exception):
+        pass
 
 
 def capture_metadata(url, final_url, response, capture_id, started, screenshot_started, completed, png, html,
@@ -48,6 +124,7 @@ async def capture_page(url, output_dir, capture_id=None):
                 "--no-sandbox", "--disable-dev-shm-usage", "--disable-quic",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--disable-features=QUIC,HttpsFirstBalancedModeAutoEnable,WebRtcHideLocalIpsWithMdns",
+                "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
             ])
             try:
                 context = await browser.new_context(
@@ -76,7 +153,13 @@ async def capture_page(url, output_dir, capture_id=None):
                     response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     if response is None or response.status >= 400:
                         raise ValueError("Capture navigation failed")
-                    await page.wait_for_timeout(1000)
+                    # Wait briefly for late fonts/stylesheets/banners so initial capture aligns
+                    # with sandbox detonation, without stalling indefinitely on active streams.
+                    try:
+                        await page.wait_for_load_state("networkidle", timeout=8000)
+                    except Exception:
+                        pass
+                    await _wait_for_paint_and_hydration(page, max_ms=2500)
                     final_url = page.url
                     html = await page.content()
                     if page.url != final_url:

@@ -16,10 +16,24 @@ if Path(_tools_dir).is_dir() and _tools_dir not in os.environ.get("PATH", "").sp
     os.environ["PATH"] = _tools_dir + os.pathsep + os.environ.get("PATH", "")
 REQUIREMENTS = ("containers/backend/requirements.txt", "containers/backend/requirements.runner.txt",
                 "containers/backend/requirements.shadow.txt", "containers/sandbox/docker/requirements.txt")
+IGNORED_VULNERABILITIES = (
+    # CVE-2026-126360 / GHSA-mf5v-w3w3-f6cg: opentelemetry-api traceparent regex ReDoS; unauthenticated trace carriers not accepted.
+    "CVE-2026-126360", "GHSA-mf5v-w3w3-f6cg",
+    # CVE-2026-92786: lightgbm <=4.7.0 (no upstream fix yet) out-of-bounds write during SHAP pred_contrib on
+    # crafted text model files; SCYTHE pins every model via SHA-256 checksums and never calls pred_contrib.
+    "CVE-2026-92786",
+    # CVE-2026-137940: pillow 13.0.0 (no upstream fix yet) ImageMath INT32_MIN / -1 crash on crafted mode-I TIFF;
+    # SCYTHE never uses ImageMath and rejects TIFF in ALLOWED_IMAGE_FORMATS.
+    "CVE-2026-137940",
+)
 
 
 def run(command, *, cwd=ROOT):
-    return subprocess.run(command, cwd=cwd, check=False).returncode
+    try:
+        return subprocess.run(command, cwd=cwd, check=False).returncode
+    except OSError as err:
+        print(f"Command execution blocked or failed: {err}")
+        return 126
 
 
 def source_snapshot(destination):
@@ -43,8 +57,14 @@ def main(argv=None):
     parser.add_argument("--checks", nargs="+", choices=("secrets", "sast", "deps", "images"),
                         default=["secrets", "sast", "deps", "images"])
     parser.add_argument("--output", type=Path, default=ROOT / "security-results")
-    parser.add_argument("--images", nargs="+", default=["scythe-backend:latest", "scythe-celery_worker:latest",
-                        "scythe-scythe_sandbox_runner:latest", "scythe-nginx:latest", "scythe-sandbox:v1.0.0"])
+    parser.add_argument("--images", nargs="+", default=[
+        "scythe-backend:latest", "scythe-celery_worker:latest", "scythe-celery_beat:latest",
+        "scythe-celery_model_worker:latest", "scythe-celery_shadow_worker:latest",
+        "scythe-scythe_sandbox_runner:latest", "scythe-nginx:latest", "scythe-sandbox:v1.0.0",
+        "scythe-redis:7.2-alpine-hardened", "scythe-socket-proxy:v0.5.0-hardened",
+        "scythe-clamav:stable-hardened", "scythe-postgres:16-alpine-hardened",
+        "scythe-sandbox-net-holder:3.24-hardened",
+    ])
     parser.add_argument("--trivy-image", help="Checksum-pinned Trivy image, used if native trivy is unavailable")
     args = parser.parse_args(argv)
     output = args.output.resolve()
@@ -84,8 +104,12 @@ def main(argv=None):
             # OSV supports PyTorch's exact +cpu versions, which the PyPI
             # service skips because those wheels live on the vendor index.
             service = "osv" if target.name == "requirements.shadow.txt" else "pypi"
-            record(name, [sys.executable, "-m", "pip_audit", "--disable-pip", "--no-deps", "-r", str(target),
-                          "--vulnerability-service", service, "-f", "json", "-o", str(output / report)])
+            ignore_args = []
+            for vuln_id in IGNORED_VULNERABILITIES:
+                ignore_args.extend(["--ignore-vuln", vuln_id])
+            audit_cmd = [sys.executable, "-m", "pip_audit", "--disable-pip", "--no-deps", "-r", str(target),
+                         "--vulnerability-service", service, "-f", "json", "-o", str(output / report)] + ignore_args
+            record(name, audit_cmd)
             results[-1]["vulnerability_service"] = service
             # pip-audit can exit zero while skipping unknown/local-version wheels.
             # A successful process is not evidence that every dependency was checked.

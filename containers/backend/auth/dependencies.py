@@ -39,6 +39,17 @@ credentials_exception = HTTPException(
 )
 
 
+def is_token_version_valid(user: User, payload: dict) -> bool:
+    """Reject tokens issued before the user's current token_version."""
+    user_tv = getattr(user, "token_version", None)
+    if not isinstance(user_tv, int) or isinstance(user_tv, bool):
+        return True
+    token_tv = payload.get("tv")
+    if token_tv is None:
+        return user_tv == 0
+    return token_tv == user_tv
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
@@ -55,6 +66,9 @@ def get_current_user(
 
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
+        raise credentials_exception
+
+    if not is_token_version_valid(user, payload):
         raise credentials_exception
 
     if hasattr(user, "is_active") and not user.is_active:

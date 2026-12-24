@@ -1,3 +1,4 @@
+import os
 import re
 import dns.resolver
 import dns.flags
@@ -9,12 +10,29 @@ import mailparser
 class DomainParser:
 
     @staticmethod
+    def _dnssec_resolver_ip() -> str:
+        configured = (os.getenv("DNSSEC_RESOLVER") or "").strip()
+        if configured:
+            return configured
+        try:
+            nameservers = dns.resolver.get_default_resolver().nameservers
+            if nameservers:
+                return str(nameservers[0])
+        except Exception:
+            pass
+        return "8.8.8.8"
+
+    @staticmethod
     def extract_domain(value):
 
         if not value:
             return None
+        if isinstance(value, list):
+            value = value[0] if value else ""
+        if not value:
+            return None
 
-        match = re.search(r'@([A-Za-z0-9.-]+)', value)
+        match = re.search(r'@([A-Za-z0-9.-]+)', str(value))
 
         if match:
             return match.group(1).lower()
@@ -58,7 +76,7 @@ class DomainParser:
 
             response = dns.query.udp(
                 query,
-                "8.8.8.8",
+                DomainParser._dnssec_resolver_ip(),
                 timeout=5
             )
 
@@ -131,6 +149,10 @@ class DomainParser:
             "Authentication-Results",
             ""
         )
+        if isinstance(authentication, list):
+            authentication = str(authentication[0]) if authentication else ""
+        else:
+            authentication = str(authentication or "")
 
         match = re.search(
             r"header\.d=([^\s;]+)",

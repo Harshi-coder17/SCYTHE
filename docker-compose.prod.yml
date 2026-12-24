@@ -11,8 +11,10 @@
 x-production-env: &production-env
   ENVIRONMENT: production
   REQUIRE_REAL_CERT: "true"
+  SHADOW_SCORING_ENABLED: "${SHADOW_SCORING_ENABLED:-false}"
+  SECRET_KEY: "${SECRET_KEY:?Configure SECRET_KEY before production}"
   ALLOWED_HOSTS: "${SCYTHE_PUBLIC_HOST:?Set SCYTHE_PUBLIC_HOST for production},backend,nginx,localhost,127.0.0.1"
-  CORS_ALLOWED_ORIGINS: "${SCYTHE_PUBLIC_ORIGIN:?Set the HTTPS SCYTHE_PUBLIC_ORIGIN for production}"
+  CORS_ALLOWED_ORIGINS: "${SCYTHE_PUBLIC_ORIGIN:?Set the HTTPS SCYTHE_PUBLIC_ORIGIN for production},${SCYTHE_EXTENSION_ORIGIN:-}"
   BACKUP_ENCRYPTION_KEY: "${BACKUP_ENCRYPTION_KEY:?Configure and escrow BACKUP_ENCRYPTION_KEY before production}"
 
 services:
@@ -22,6 +24,7 @@ services:
       - "${NGINX_BIND_ADDRESS:-0.0.0.0}:${NGINX_HTTPS_PORT:-443}:443"
     environment:
       REQUIRE_REAL_CERT: "true"
+      SCYTHE_PUBLIC_HOST: "${SCYTHE_PUBLIC_HOST:?Set SCYTHE_PUBLIC_HOST for production}"
     volumes:
       - ./containers/nginx/certs:/etc/nginx/certs:ro
     tmpfs: !override
@@ -41,6 +44,15 @@ services:
     environment: *production-env
   celery_shadow_worker:
     environment: *production-env
+  celery_model_worker:
+    environment: *production-env
+  email_poller:
+    build:
+      context: ./containers/backend
+      dockerfile: Dockerfile.worker
+    environment:
+      ENVIRONMENT: production
+    restart: unless-stopped
   scythe_sandbox_runner:
     environment:
       ENVIRONMENT: production

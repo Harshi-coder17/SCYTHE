@@ -32,5 +32,13 @@ if [ ! -f /etc/nginx/certs/server.key ] || [ ! -f /etc/nginx/certs/server.crt ];
     chmod 644 /etc/nginx/certs/server.crt
     echo "[nginx-ssl-gen] Self-signed certificate generated successfully."
 else
+    if [ "$REQUIRE_REAL_CERT" = "true" ] || [ "$REQUIRE_REAL_CERT" = "1" ]; then
+        cert=/etc/nginx/certs/server.crt
+        if [ -z "${SCYTHE_PUBLIC_HOST:-}" ] || ! openssl verify -purpose sslserver \
+            -verify_hostname "$SCYTHE_PUBLIC_HOST" -untrusted "$cert" "$cert"; then
+            echo "[nginx-ssl-gen] Production TLS certificate must be trusted and valid for SCYTHE_PUBLIC_HOST." >&2
+            exit 1
+        fi
+    fi
     echo "[nginx-ssl-gen] Using existing/mounted TLS certificates in /etc/nginx/certs/."
 fi

@@ -11,7 +11,7 @@ import sys
 def main():
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     compose_path = os.path.join(root_dir, "docker-compose.yml")
-    runner_path = os.path.join(root_dir, "backend", "services", "sandbox_runner_svc.py")
+    runner_path = os.path.join(root_dir, "containers", "backend", "services", "sandbox_runner_svc.py")
 
     if not os.path.exists(compose_path) or not os.path.exists(runner_path):
         print("[check-sandbox-sync] ERROR: Required target files not found.", file=sys.stderr)
@@ -100,13 +100,13 @@ def main():
         print(f"[check-sandbox-sync] ERROR: Unauthorized service(s) attached to docker_proxy_net! Found: {sorted(proxy_net_services)}, Allowed exactly: {sorted(allowed_proxy_services)}", file=sys.stderr)
         sys.exit(1)
 
-    # Check that reference_hashes.json in backend/ai_engine and sandbox/backend are identical
-    ref_ai = os.path.join(root_dir, "backend", "ai_engine", "reference_hashes.json")
-    ref_sb = os.path.join(root_dir, "sandbox", "backend", "reference_hashes.json")
+    # Check that reference_hashes.json in containers/backend/ai_engine and containers/sandbox/backend are identical
+    ref_ai = os.path.join(root_dir, "containers", "backend", "ai_engine", "reference_hashes.json")
+    ref_sb = os.path.join(root_dir, "containers", "sandbox", "backend", "reference_hashes.json")
     if os.path.exists(ref_ai) and os.path.exists(ref_sb):
         with open(ref_ai, "rb") as f1, open(ref_sb, "rb") as f2:
             if f1.read() != f2.read():
-                print("[check-sandbox-sync] ERROR: backend/ai_engine/reference_hashes.json and sandbox/backend/reference_hashes.json are not byte-identical!", file=sys.stderr)
+                print("[check-sandbox-sync] ERROR: containers/backend/ai_engine/reference_hashes.json and containers/sandbox/backend/reference_hashes.json are not byte-identical!", file=sys.stderr)
                 sys.exit(1)
     else:
         print("[check-sandbox-sync] ERROR: Could not find reference_hashes.json files for sync verification.", file=sys.stderr)

@@ -33,14 +33,22 @@ x-common-env: &common-env
   MODEL_RELEASE_BUNDLE_DIR: ${MODEL_RELEASE_BUNDLE_DIR:-/opt/scythe/bundle}
   MODEL_RELEASE_CHECKSUMS_SHA256: ${MODEL_RELEASE_CHECKSUMS_SHA256:-}
 
+x-google-env: &google-env
+  GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+  GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+  GOOGLE_AUTH_REDIRECT_URI: ${GOOGLE_AUTH_REDIRECT_URI:-}
+  GOOGLE_GMAIL_REDIRECT_URI: ${GOOGLE_GMAIL_REDIRECT_URI:-}
+  GOOGLE_TOKEN_ENCRYPTION_KEY: ${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
+
 x-backend-common: &backend-common
   env_file:
-    - ./.env
+    - ${SCYTHE_SERVICE_ENV_FILE:-./.env}
   environment:
     <<: *common-env
   volumes:
     - scythe_shared_scans:/shared/scans
     - ./containers/backend/models:/app/models:ro
+    - ./containers/backend/data:/app/data:ro
     - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
   # Python (FastAPI, Celery worker, Beat) requires read_only: false for runtime bytecode compilation
   # (__pycache__) across dynamic module loads and Celery Beat schedule database synchronization.
@@ -101,7 +109,7 @@ services:
       - nginx_local_certs:/etc/nginx/certs
     networks:
       scythe_net:
-        ipv4_address: ${SCYTHE_NGINX_IPV4:-172.24.0.10}
+        ipv4_address: ${SCYTHE_NGINX_IPV4:-172.24.0.250}
     depends_on:
       backend:
         condition: service_healthy
@@ -134,10 +142,12 @@ services:
       context: ./containers/backend
       dockerfile: Dockerfile
     container_name: scythe_backend
+    environment:
+      <<: [*common-env, *google-env]
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle
       - ./containers/backend/models:/app/models:ro
+      - ./containers/backend/data:/app/data:ro
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
     command: >
       uvicorn main:app
@@ -145,8 +155,9 @@ services:
       --port 8000
       --workers ${WORKER_COUNT:-2}
       --log-level info
+      --no-access-log
       --proxy-headers
-      --forwarded-allow-ips=${SCYTHE_NGINX_IPV4:-172.24.0.10}
+      --forwarded-allow-ips=${SCYTHE_NGINX_IPV4:-172.24.0.250}
     expose:
       - "8000"
     healthcheck:
@@ -174,6 +185,8 @@ services:
       dockerfile: redis/Dockerfile
     image: scythe-redis:7.2-alpine-hardened
     user: "999"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
     command: >
       redis-server
       --save 60 1
@@ -188,7 +201,7 @@ services:
     expose:
       - "6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -206,6 +219,8 @@ services:
       dockerfile: redis/Dockerfile
     image: scythe-redis:7.2-alpine-hardened
     user: "999"
+    environment:
+      REDISCLI_AUTH: ${REDIS_SECURITY_PASSWORD:-${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}}
     command: >
       redis-server
       --save 60 1
@@ -220,7 +235,7 @@ services:
     expose:
       - "6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_SECURITY_PASSWORD:-${REDIS_PASSWORD}}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
     security_opt:
@@ -235,7 +250,10 @@ services:
   # ---------------------------------------------------
   postgres:
     container_name: scythe_postgres
-    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    build:
+      context: ./containers/vendor
+      dockerfile: postgres/Dockerfile
+    image: scythe-postgres:16-alpine-hardened
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:?POSTGRES_ROOT_PASSWORD must be set in .env}
@@ -370,7 +388,7 @@ services:
       DOCKER_HOST: tcp://docker_socket_proxy:2375
       SANDBOX_NETWORK: scythe_sandbox_net
       SHARED_SCANS_VOLUME: scythe_shared_scans
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-scythe-sandbox@sha256:c10140e89411622b4c6331e440690d186f5b7c9f279cf1d88c589379763ac54c}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-scythe-sandbox@sha256:c048b100f0d21882385e809d11fca7ad7785934abc59ddceb6309da1722799d9}
       SANDBOX_RUNNER_SECRET: ${SANDBOX_RUNNER_SECRET:?SANDBOX_RUNNER_SECRET must be set in .env}
       MAX_CONCURRENT_DETONATIONS: "10"
     volumes:
@@ -426,7 +444,7 @@ services:
       --queues=default,sandbox,alerts
       --hostname=worker@%h
     environment:
-      <<: *common-env
+      <<: [*common-env, *google-env]
       SANDBOX_RUNNER_URL: http://scythe_sandbox_runner:8002/detonate
       SANDBOX_RUNNER_SECRET: ${SANDBOX_RUNNER_SECRET:?SANDBOX_RUNNER_SECRET must be set in .env}
       CLAMAV_HOST: clamav
@@ -467,7 +485,7 @@ services:
   celery_shadow_worker: &ml-worker
     profiles: ["shadow"]
     env_file:
-      - ./.env
+      - ${SCYTHE_SERVICE_ENV_FILE:-./.env}
     build:
       context: ./containers/backend
       dockerfile: Dockerfile.shadow
@@ -549,10 +567,8 @@ services:
       start_period: 45s
     volumes:
       - scythe_shared_scans:/shared/scans
-      - scythe_bundle_v26:/opt/scythe/bundle
       - ${MODEL_RELEASE_HOST_DIR:-./models/releases}:/opt/scythe/release:ro
-      - ${SHADOW_LIGHTGBM_HOST_DIR:-../lightgbm_dataset/fresh/artifacts/lightgbm_dev_v2_shadow_native_v1}:/opt/scythe/lightgbm_dev_v2_shadow_native_v1:ro
-      - ${SHADOW_MOBILECLIP_HOST_DIR:-../mobileclip-dataset}:/opt/scythe/mobileclip-dataset:ro
+      - ${MODEL_ENCODER_HOST_DIR:-../mobileclip-dataset}:/opt/scythe/mobileclip-dataset:ro
 
   # ---------------------------------------------------
   # 7. CELERY BEAT — Periodic Scheduler
@@ -622,7 +638,10 @@ services:
   # ---------------------------------------------------
   clamav:
     container_name: scythe_clamav
-    image: clamav/clamav:stable@sha256:638d90201ee7ee6a82d249a2fc23b132e578673b5f1f2766852b127676ca1ef6
+    build:
+      context: ./containers/vendor
+      dockerfile: clamav/Dockerfile
+    image: scythe-clamav:stable-hardened
     environment:
       - CLAMAV_NO_FRESHCLAM=false
     volumes:
@@ -662,7 +681,10 @@ services:
   # 8b. SANDBOX NET HOLDER — Keeps `scythe_sandbox_net` active
   # ---------------------------------------------------
   sandbox_net_holder:
-    image: alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+    build:
+      context: ./containers/vendor
+      dockerfile: sandbox-net-holder/Dockerfile
+    image: scythe-sandbox-net-holder:3.24-hardened
     container_name: scythe_sandbox_net_holder
     command: ["tail", "-f", "/dev/null"]
     networks:
@@ -753,9 +775,6 @@ volumes:
   scythe_shared_scans:
     driver: local
     name: scythe_shared_scans
-  scythe_bundle_v26:
-    external: true
-    name: scythe_bundle_v26
 
 # -------------------------------------------------------
 # NETWORKS

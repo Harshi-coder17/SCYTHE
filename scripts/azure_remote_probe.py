@@ -9,7 +9,7 @@ def main():
         req = urllib.request.Request("https://openphish.com/feed.txt", headers={"User-Agent": "SCYTHE-Cloud-Test/1.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             lines = resp.read().decode("utf-8", errors="ignore").splitlines()
-            results["openphish"] = [l.strip() for l in lines if l.strip().startswith("http")][:10]
+            results["openphish"] = [line.strip() for line in lines if line.strip().startswith("http")][:10]
     except Exception as e:
         results["openphish_err"] = str(e)
 

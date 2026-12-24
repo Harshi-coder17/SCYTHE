@@ -19,12 +19,18 @@ RUNNING_STATUSES = {
     "email_analysis_queued",
     "submitted",
     "browser_features_running",
+    "browser_features_retrying",
     "browser_features_done",
     "sandbox_analysis_running",
+    "sandbox_analysis_retrying",
     "sandbox_analysis_done",
+    "sandbox_malware_detected",
+    "sandbox_scan_unavailable",
     "consistency_running",
+    "consistency_retrying",
     "consistency_done",
     "risk_fusion_running",
+    "risk_fusion_retrying",
     "alert_pipeline_running",
     "alert_pipeline_retrying",
     "stage2_dispatch_failed",
@@ -32,7 +38,6 @@ RUNNING_STATUSES = {
     "sandbox_analysis_dispatch_failed",
     "consistency_dispatch_failed",
     "risk_fusion_dispatch_failed",
-    "alert_pipeline_dispatch_failed",
 }
 
 

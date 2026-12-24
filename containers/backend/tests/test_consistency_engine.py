@@ -141,3 +141,46 @@ def test_generate_consistency_report_renormalizes_weights_and_detects_cloaking()
     assert "screenshot" in report["mismatches"]
     assert report["reduced_confidence"] is True
     assert set(report["indeterminate_categories"]) == {"ocr", "dom"}
+
+
+def test_analyze_with_unavailable_sandbox_stays_indeterminate_without_false_cloaking():
+    engine = ConsistencyEngine()
+    report = engine.analyze(
+        browser_artifacts={
+            "features": {
+                "dom": {"title": "GitHub Login", "final_url": "https://github.com/login"},
+                "ocr_text": "Sign in to GitHub",
+                "vision": {"logo": {"brand": "GitHub"}},
+            },
+            "png_path": "/nonexistent/browser.png",
+            "html_path": "/nonexistent/browser.html",
+        },
+        sandbox_artifacts={
+            "metadata": {"sandbox_available": False},
+            "png_path": "/nonexistent/sandbox.png",
+            "html_path": "/nonexistent/browser.html",
+            "sandbox_available": False,
+            "sandbox_html_available": False,
+        },
+    )
+    assert report["cloaking_suspected"] is False
+    assert report["mismatches"] == []
+    assert report["reduced_confidence"] is True
+    assert report["sandbox_available"] is False
+    assert set(report["indeterminate_categories"]) == {"screenshot", "ocr", "dom", "metadata", "logo"}
+
+
+@patch("consistency_engine.consistency_engine.extract_text")
+def test_compare_ocr_tolerates_whitespace_and_column_reordering(mock_extract):
+    mock_extract.return_value = "Docs Downloads Community\nPython 3.13 released\nLatest News"
+    engine = ConsistencyEngine()
+    result = engine.compare_ocr(
+        "Python 3.13 released   Downloads Docs Community",
+        "/fake/sandbox.png",
+    )
+    assert result["indeterminate"] is False
+    assert result["similarity"] >= MISMATCH_THRESHOLD
+
+    mock_extract.return_value = "Verify your bank billing details immediately"
+    different = engine.compare_ocr("GitHub Sign in Explore Repositories", "/fake/sandbox.png")
+    assert different["similarity"] < MISMATCH_THRESHOLD

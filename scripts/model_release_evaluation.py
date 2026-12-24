@@ -11,6 +11,7 @@ import argparse
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -19,6 +20,15 @@ import shutil
 from statistics import NormalDist
 import sys
 from urllib.parse import urlsplit, urlunsplit
+
+
+@lru_cache(maxsize=1)
+def runtime_verifier():
+    source = Path(__file__).resolve().parents[1] / "containers/backend/services/model_release.py"
+    spec = importlib.util.spec_from_file_location("scythe_qualification_verifier", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sha256(path):
@@ -91,12 +101,24 @@ def domain_from_canonical(url):
             or getattr(extracted, "registered_domain", None) or host)
 
 
+def _registrable_domain_matches(url, expected_domain):
+    actual = domain_from_canonical(url)
+    if actual == expected_domain:
+        return True
+    host = (urlsplit(url).hostname or "").rstrip(".").lower().encode("idna").decode("ascii")
+    extracted = domain_extractor()(host)
+    return bool(getattr(extracted, "suffix", "") == expected_domain and actual.endswith(f".{expected_domain}"))
+
+
 def validate_registration(path):
     """Strict preflight. Never load predictions here or infer independent labels."""
     path = Path(path).resolve()
     registration = read_json(path)
     errors = []
-    if registration.get("schema_version") != "scythe_release_registration_v2":
+    verifier = runtime_verifier()
+    fresh = verifier.requires_fresh_qualification(registration.get("model_version"))
+    expected_schema = "scythe_release_registration_v3" if fresh else "scythe_release_registration_v2"
+    if registration.get("schema_version") != expected_schema:
         errors.append("unsupported registration schema")
     if registration.get("status") != "untouched_external_holdout":
         errors.append("holdout is not registered untouched")
@@ -118,6 +140,8 @@ def validate_registration(path):
     required_bindings = ["feature_contract", "policy", "thresholds", "cohort", "independent_evidence",
                          "excluded_groups", "source_code", "protocol"]
     required_bindings.append("models_by_path" if is_v2 else "model")
+    if fresh:
+        required_bindings.extend(verifier.QUALIFICATION_REVIEW_FILES)
     for name in required_bindings:
         try:
             files[name] = bound_file(path.parent, registration.get("bindings", {}).get(name))
@@ -167,12 +191,15 @@ def validate_registration(path):
     if is_v2:
         paths = registration.get("supported_paths", [])
         threshold_values = thresholds.get("decision_thresholds")
-        if (thresholds.get("deployment_threshold") is not True
-                or set(paths) != {"quick_url", "deep_url"}
+        if (set(paths) != {"quick_url", "deep_url"}
                 or not isinstance(threshold_values, dict) or set(threshold_values) != set(paths)
                 or any(not finite(threshold_values.get(path_name), maximum=1)
                        or not 0 < threshold_values[path_name] < 1 for path_name in paths)):
             errors.append("v2 release requires frozen deployment thresholds for both paths")
+        try:
+            verifier.verify_development_thresholds(thresholds, paths, strict=fresh)
+        except verifier.ReleaseUnavailable as exc:
+            errors.append(str(exc))
         fusion_by_path = contract.get("fusion_by_path", {})
         if set(fusion_by_path) != set(paths):
             errors.append("v2 fusion artifacts differ from supported paths")
@@ -180,7 +207,7 @@ def validate_registration(path):
             for path_name in paths:
                 descriptor = fusion_by_path[path_name]
                 if (descriptor.get("feature_contract_version") != contract_version
-                        or descriptor.get("threshold") != threshold_values.get(path_name)):
+                        or descriptor.get("threshold") != (threshold_values or {}).get(path_name)):
                     errors.append("v2 threshold or contract binding mismatch: " + path_name)
             registered_models = read_json(files["models_by_path"])
             if set(registered_models) != set(paths):
@@ -203,6 +230,10 @@ def validate_registration(path):
             errors.append("severity thresholds must be strictly ordered")
     cohort = read_jsonl(files["cohort"])
     evidence = read_jsonl(files["independent_evidence"])
+    try:
+        verifier.verify_holdout_history(cohort, sha256(files["cohort"]))
+    except verifier.ReleaseUnavailable as exc:
+        errors.append(str(exc))
     exclusions = read_json(files["excluded_groups"])
     forbidden_domains = set(exclusions.get("registrable_domains", []))
     forbidden_urls = set(exclusions.get("canonical_urls", []))
@@ -225,7 +256,7 @@ def validate_registration(path):
     counts = {0: 0, 1: 0}
     for row in cohort:
         sample_id, label = row.get("sample_id"), row.get("label")
-        if not sample_id or sample_id in ids or label not in (0, 1) or isinstance(label, bool):
+        if not sample_id or sample_id in ids or type(label) is not int or label not in (0, 1):
             errors.append("invalid/duplicate cohort identity or label")
             continue
         ids.add(sample_id)
@@ -235,7 +266,7 @@ def validate_registration(path):
             errors.append("canonical URL duplicates or missing domain")
         urls.add(url)
         try:
-            if domain_from_canonical(url) != domain:
+            if not _registrable_domain_matches(url, domain):
                 errors.append("incorrect registrable domain: " + str(sample_id))
         except (ImportError, ValueError, TypeError, UnicodeError) as exc:
             errors.append(f"domain verification {sample_id}: {type(exc).__name__}")
@@ -246,6 +277,8 @@ def validate_registration(path):
         if "deep_url" in paths:
             try:
                 bound_file(files["cohort"].parent, row.get("image"))
+                if fresh:
+                    bound_file(files["cohort"].parent, row.get("scan_evidence"))
             except (OSError, TypeError, ValueError) as exc:
                 errors.append(f"image {sample_id}: {exc}")
         proof = evidence_by_id.get(sample_id, {})
@@ -266,6 +299,11 @@ def validate_registration(path):
     for label, minimum in ((0, 5000), (1, 2000)):
         if counts[label] < minimum:
             errors.append(f"insufficient label {label} records: {counts[label]} < {minimum}")
+    if fresh:
+        try:
+            verifier.verify_review_ledger(registration, cohort, evidence_by_id, files, model_sha256_by_path)
+        except (OSError, ValueError, TypeError, verifier.ReleaseUnavailable) as exc:
+            errors.append("review preflight: " + str(exc))
     return {"verified": not errors, "blockers": list(dict.fromkeys(errors)), "registration": registration,
             "files": files, "policy": policy, "thresholds": thresholds,
             "model_sha256_by_path": model_sha256_by_path, "cohort": cohort}
@@ -358,6 +396,9 @@ def evaluate(registration_path, predictions_path=None):
                   "policy": "policy_sha256", "thresholds": "thresholds_sha256",
                   "cohort": "holdout_sha256", "independent_evidence": "independent_evidence_sha256",
                   "excluded_groups": "exclusions_sha256", "source_code": "source_code_sha256", "protocol": "protocol_sha256"}
+    verifier = runtime_verifier()
+    if verifier.requires_fresh_qualification(registration["model_version"]):
+        hash_names.update({name: hash_key for name, (_, hash_key) in verifier.QUALIFICATION_REVIEW_FILES.items()})
     if registration.get("feature_contract_version") == "scythe_fusion_v2":
         result["model_sha256_by_path"] = checked["model_sha256_by_path"]
     else:
@@ -380,7 +421,7 @@ def evaluate(registration_path, predictions_path=None):
     if metadata.get("warm_latency_includes_preprocessing_validation_inference") is not True or not metadata.get("target_hardware"):
         result["blockers"].append("target-hardware warm request latency evidence missing")
     try:
-        if utc(metadata["started_at_utc"]) < utc(registration["registered_at_utc"]):
+        if utc(metadata["started_at_utc"]) <= utc(registration["registered_at_utc"]):
             result["blockers"].append("predictions predate registration")
     except (KeyError, TypeError, ValueError):
         result["blockers"].append("invalid prediction timestamp")
@@ -441,16 +482,25 @@ def export_evidence(registration_path, predictions_path, output_dir, report):
         if sha256(target) != expected:
             raise ValueError("evidence changed during export: " + key)
         evidence_map["evidence/" + target.name] = expected
+    verifier = runtime_verifier()
+    if verifier.requires_fresh_qualification(checked["registration"]["model_version"]):
+        for key, (name, hash_key) in verifier.QUALIFICATION_REVIEW_FILES.items():
+            target = root / name
+            shutil.copyfile(files[key], target)
+            if sha256(target) != report[hash_key]:
+                raise ValueError("evidence changed during export: " + key)
+            evidence_map["evidence/" + name] = report[hash_key]
     # Preserve referenced images, adjudication documents and exclusion manifests
     # by content hash, with an index to their original registered references.
     dependencies = []
     for source, rows, key in (
             (files["cohort"], checked["cohort"], "image"),
+            (files["cohort"], checked["cohort"], "scan_evidence"),
             (files["independent_evidence"], read_jsonl(files["independent_evidence"]), "evidence"),
             (files["excluded_groups"], read_json(files["excluded_groups"]).get("source_manifests", []), None)):
         for row in rows:
             binding = row if key is None else row.get(key)
-            if binding is None and key == "image":
+            if binding is None and key in {"image", "scan_evidence"}:
                 continue
             original = bound_file(source.parent, binding)
             target = root / "blobs" / binding["sha256"]

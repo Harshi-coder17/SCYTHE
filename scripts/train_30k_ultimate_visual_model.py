@@ -6,10 +6,12 @@ Integrates all pre-extracted cohorts:
 - Zenodo Import v1: 833 images
 Total: 22,753 authentic screenshots
 """
-import json, time, hashlib, pathlib
+import json
+import hashlib
+import pathlib
 import numpy as np
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score, average_precision_score, confusion_matrix, recall_score, precision_score, f1_score
+from sklearn.metrics import roc_auc_score, average_precision_score, recall_score, precision_score, f1_score
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -45,10 +47,12 @@ test_y = []
 print("\n[1/4] Loading Extended Phish360 (13,271 images)...")
 with open(EXTENDED_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         p = CACHE_EXTENDED / f"{r['image_sha256']}.npy"
-        if not p.is_file(): continue
+        if not p.is_file():
+            continue
         vec = np.load(p)
         label = int(r["label"])
         split = r.get("split", "train")
@@ -68,9 +72,9 @@ for c in zen_chunks:
     d = np.load(c)
     embs = d["embeddings"]
     lbls = d["labels"].tolist()
-    for v, l in zip(embs, lbls):
+    for v, lbl in zip(embs, lbls):
         all_X.append(v)
-        all_y.append(int(l))
+        all_y.append(int(lbl))
         n_zen += 1
 print(f"  Loaded {n_zen} Zenodo vectors.")
 
@@ -79,10 +83,12 @@ print("\n[3/4] Loading PhishingEval 4190 (2,099 images)...")
 n_pe = 0
 with open(PHISHEVAL_PRED, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("image_sha256")
-        if not h: continue
+        if not h:
+            continue
         k = cache_key(h)
         p = PHISHEVAL_CACHE / f"{k}.npy"
         if p.is_file():
@@ -96,10 +102,12 @@ print("\n[4/4] Loading Zenodo Import v1 (833 images)...")
 n_zi = 0
 with open(ZENODO_IMPORT_MANIFEST, "r", encoding="utf-8") as f:
     for line in f:
-        if not line.strip(): continue
+        if not line.strip():
+            continue
         r = json.loads(line)
         h = r.get("screenshot_sha256")
-        if not h: continue
+        if not h:
+            continue
         p = ZENODO_IMPORT_CACHE / f"{h}.npy"
         if p.is_file():
             all_X.append(np.load(p))
@@ -113,7 +121,7 @@ X_test = np.array(test_X, dtype=np.float32)
 y_test = np.array(test_y, dtype=np.int32)
 
 print("\n" + "=" * 65)
-print(f"TOTAL DATASET SUMMARY:")
+print("TOTAL DATASET SUMMARY:")
 print(f"  Training cohort:  {len(X_train):,} images (phish: {int(y_train.sum()):,}, benign: {int((y_train==0).sum()):,})")
 print(f"  Held-out test:    {len(X_test):,} images (phish: {int(y_test.sum()):,}, benign: {int((y_test==0).sum()):,})")
 print(f"  GRAND TOTAL:      {len(X_train) + len(X_test):,} images")
@@ -222,7 +230,7 @@ out_v30.write_text(json.dumps(artifact_logistic, indent=2))
 sha_v30 = hashlib.sha256(out_v30.read_bytes()).hexdigest()
 
 print("\n" + "=" * 65)
-print(f"SUCCESS! Scaled 22,753-image visual classifier saved:")
+print("SUCCESS! Scaled 22,753-image visual classifier saved:")
 print(f"  {out_v30}")
 print(f"  SHA-256: {sha_v30}")
 print("=" * 65)

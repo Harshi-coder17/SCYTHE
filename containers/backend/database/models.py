@@ -20,9 +20,11 @@ class User(Base):
     id = Column(String(36), primary_key=True, default=_uuid)
     email = Column(String(255), unique=True, nullable=False, index=True)
     hashed_password = Column(String(255), nullable=False)
+    google_sub = Column(String(255), nullable=True, unique=True)
     is_active = Column(Boolean, nullable=False, default=True)
     is_superuser = Column(Boolean, nullable=False, default=False)
     is_verified = Column(Boolean, default=False, nullable=False)
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -30,6 +32,18 @@ class User(Base):
 
     def __repr__(self):
         return f"<User id={self.id} email={self.email}>"
+
+
+class ConnectedMailbox(Base):
+    __tablename__ = "connected_mailboxes"
+
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    google_sub = Column(String(255), nullable=False)
+    email_address = Column(String(255), nullable=False)
+    encrypted_refresh_token = Column(String(4096), nullable=False)
+    last_history_id = Column(String(40), nullable=False)
+    last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class Scan(Base):

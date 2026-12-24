@@ -180,24 +180,42 @@ def _find_result_by_request_id(scan_id: str) -> Tuple[str, dict]:
     raise FileNotFoundError(f"No sandbox result found for scan {scan_id} in {settings.SHARED_DIR}")
 
 
-def _cleanup_sandbox_root_files(json_path: str, sandbox_result: dict, scan_dir: str = None) -> None:
+def _resolve_artifact_path(
+    raw_path: str | None,
+    scan_id: str,
+    scan_dir: str,
+    subdir: str | None = None,
+) -> str | None:
+    """Resolve an artifact path directly or under SHARED_DIR/scan_dir fallbacks."""
+    if not raw_path:
+        return None
+    if os.path.exists(raw_path):
+        return raw_path
+    base_name = os.path.basename(raw_path)
+    parts = [subdir, base_name] if subdir else [base_name]
+    candidates = [
+        os.path.join(scan_dir, *parts),
+        os.path.join(settings.SHARED_DIR, scan_id, *parts) if scan_id else None,
+        os.path.join(settings.SHARED_DIR, *parts),
+    ]
+    for cand in candidates:
+        if cand and os.path.exists(cand):
+            return cand
+    return None
+
+
+def _cleanup_sandbox_root_files(json_path: str | None, sandbox_result: dict, scan_dir: str = None) -> None:
     """
     Delete leftover raw JSON and temporary screenshots after processing, while preserving
     final scan artifacts inside scan_dir.
     """
-    candidates = [json_path]
-    full_page_path = sandbox_result.get("screenshots", {}).get("fullpage_screenshot_path")
-    if full_page_path:
-        if not os.path.exists(full_page_path):
-            req_id = sandbox_result.get("scans", {}).get("request_id") or ""
-            for worker_full in (
-                os.path.join(settings.SHARED_DIR, req_id, os.path.basename(full_page_path)) if req_id else None,
-                os.path.join(settings.SHARED_DIR, os.path.basename(full_page_path)),
-            ):
-                if worker_full and os.path.exists(worker_full):
-                    full_page_path = worker_full
-                    break
-        candidates.append(full_page_path)
+    candidates = [json_path] if json_path else []
+    req_id = sandbox_result.get("scans", {}).get("request_id") or ""
+    screenshots = sandbox_result.get("screenshots", {}) or {}
+    for key in ("fullpage_screenshot_path", "homepage_screenshot_path"):
+        resolved = _resolve_artifact_path(screenshots.get(key), req_id, scan_dir or _scan_dir(req_id) if req_id else "")
+        if resolved:
+            candidates.append(resolved)
 
     for path in candidates:
         try:
@@ -209,6 +227,31 @@ def _cleanup_sandbox_root_files(json_path: str, sandbox_result: dict, scan_dir: 
             logger.warning("Could not remove leftover sandbox file %s", path, exc_info=True)
 
 
+def _purge_unclean_artifacts(scan_dir: str, json_path: str | None, sandbox_result: dict) -> None:
+    """Remove all unverified or malware-flagged screenshots, HTML, and raw JSON."""
+    req_id = (sandbox_result.get("scans") or {}).get("request_id") or ""
+    screenshots = sandbox_result.get("screenshots") or {}
+    targets = [
+        json_path,
+        os.path.join(scan_dir, "sandbox.png"),
+        os.path.join(scan_dir, "sandbox_fullpage.png"),
+        os.path.join(scan_dir, "sandbox.html"),
+    ]
+    for key in ("homepage_screenshot_path", "fullpage_screenshot_path"):
+        raw = screenshots.get(key)
+        if raw:
+            targets.append(raw)
+            resolved = _resolve_artifact_path(raw, req_id, scan_dir)
+            if resolved:
+                targets.append(resolved)
+    for path in dict.fromkeys(p for p in targets if p):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            logger.warning("Could not remove blocked sandbox artifact %s", path, exc_info=True)
+
+
 def _call_sandbox(scan_id: str) -> dict:
     target_url = _get_scan_url(scan_id)
     timeout_sec = getattr(settings, "SANDBOX_TIMEOUT_SEC", 120)
@@ -216,49 +259,49 @@ def _call_sandbox(scan_id: str) -> dict:
     asyncio.run(_run_sandbox_container(scan_id, target_url, timeout_sec))
     json_path, sandbox_result = _find_result_by_request_id(scan_id)
     sandbox_result["_source_json_path"] = json_path  # internal only, stripped before persisting
+    scan_dir = _scan_dir(scan_id)
 
-    # Anti-malware check (ClamAV) on generated artifacts & downloads
+    # Anti-malware check (ClamAV) on generated JSON, screenshots, and downloads
     is_clean, details = scan_file_clamav(json_path)
-    full_page_path = sandbox_result.get("screenshots", {}).get("fullpage_screenshot_path")
-    if full_page_path:
-        if not os.path.exists(full_page_path):
-            for cand in (
-                os.path.join(settings.SHARED_DIR, scan_id, os.path.basename(full_page_path)),
-                os.path.join(settings.SHARED_DIR, os.path.basename(full_page_path)),
-            ):
-                if os.path.exists(cand):
-                    full_page_path = cand
-                    break
-        if os.path.exists(full_page_path):
-            clean_screenshot, scr_details = scan_file_clamav(full_page_path)
-            if not clean_screenshot:
+    scanned_paths = {os.path.abspath(json_path)}
+    malware_detected = (not is_clean) and ("malware found:" in details.lower())
+    scanner_unavailable = (not is_clean) and not malware_detected
+
+    screenshots = sandbox_result.get("screenshots", {}) or {}
+    for label, key in (("Fullpage screenshot", "fullpage_screenshot_path"), ("Homepage screenshot", "homepage_screenshot_path")):
+        resolved_img = _resolve_artifact_path(screenshots.get(key), scan_id, scan_dir)
+        if resolved_img and os.path.abspath(resolved_img) not in scanned_paths:
+            scanned_paths.add(os.path.abspath(resolved_img))
+            clean_img, img_details = scan_file_clamav(resolved_img)
+            if not clean_img:
                 is_clean = False
-                details += f" | Screenshot: {scr_details}"
+                if "malware found:" in img_details.lower():
+                    malware_detected = True
+                else:
+                    scanner_unavailable = True
+                details += f" | {label}: {img_details}"
 
     for drow in sandbox_result.get("downloads", []):
-        qpath = drow.get("quarantined_path")
+        qpath = _resolve_artifact_path(drow.get("quarantined_path"), scan_id, scan_dir, subdir="quarantine")
         if qpath:
-            if not os.path.exists(qpath):
-                for qcand in (
-                    os.path.join(settings.SHARED_DIR, scan_id, "quarantine", os.path.basename(qpath)),
-                    os.path.join(settings.SHARED_DIR, "quarantine", os.path.basename(qpath)),
-                ):
-                    if os.path.exists(qcand):
-                        qpath = qcand
-                        break
-            if os.path.exists(qpath):
-                clean_dl, dl_details = scan_file_clamav(qpath)
-                drow["malware_scan"] = {"is_clean": clean_dl, "details": dl_details}
-                if not clean_dl:
-                    is_clean = False
-                    details += f" | Download '{drow.get('file_name', 'bin')}': {dl_details}"
+            clean_dl, dl_details = scan_file_clamav(qpath)
+            drow["malware_scan"] = {"is_clean": clean_dl, "details": dl_details}
+            if not clean_dl:
+                is_clean = False
+                if "malware found:" in dl_details.lower():
+                    malware_detected = True
+                else:
+                    scanner_unavailable = True
+                details += f" | Download '{drow.get('file_name', 'bin')}': {dl_details}"
 
     sandbox_result["malware_scan"] = {
         "is_clean": is_clean,
-        "details": details
+        "details": details,
+        "malware_detected": malware_detected,
+        "scanner_unavailable": scanner_unavailable,
     }
     if not is_clean:
-        logger.warning("[ClamAV Alert] Scan %s produced malicious artifact: %s", scan_id, details)
+        logger.warning("[ClamAV Alert] Scan %s produced non-clean artifact: %s", scan_id, details)
 
     return sandbox_result
 
@@ -288,17 +331,28 @@ def sandbox_analysis_task(self, scan_id: str, dispatch_next: bool = True):
         pass
 
     sandbox_result = None
+    last_malware_scan = None
     try:
         sandbox_result = _call_sandbox(scan_id)
         if sandbox_result.get("error"):
             raise ValueError(f"Sandbox returned an error: {sandbox_result['error']}")
+        malware_scan = sandbox_result.get("malware_scan")
+        if isinstance(malware_scan, dict) and malware_scan.get("is_clean") is False:
+            last_malware_scan = malware_scan
+            details = str(malware_scan.get("details") or "Anti-malware scan rejected sandbox output")
+            is_malware = bool(malware_scan.get("malware_detected")) or ("malware found:" in details.lower())
+            if not is_malware:
+                source_json_path = sandbox_result.pop("_source_json_path", None)
+                _purge_unclean_artifacts(scan_dir, source_json_path, sandbox_result)
+                raise RuntimeError(f"ClamAV verification unavailable: {details}")
     except Exception as exc:
         logger.exception("[%s] Sandbox call failed", scan_id)
         if _already_finalized(scan_id):
             return {"scan_id": scan_id, "status": "already_finalized"}
+        is_clamav_unavailable = "clamav verification unavailable" in str(exc).lower()
         is_timeout = "504" in str(exc) or "timeout" in str(exc).lower()
         if not is_timeout and self.request.retries < self.max_retries:
-            _mark_status(scan_id, "sandbox_analysis_retrying")
+            _mark_status(scan_id, "sandbox_scan_unavailable" if is_clamav_unavailable else "sandbox_analysis_retrying")
             raise self.retry(exc=exc)
         # Timeout or max retries exhausted — write a graceful fallback so the pipeline
         # (consistency + risk_fusion) can still run with reduced confidence
@@ -315,11 +369,14 @@ def sandbox_analysis_task(self, scan_id: str, dispatch_next: bool = True):
             "screenshots": {},
             "dom": {},
         }
+        if last_malware_scan is not None:
+            sandbox_result["malware_scan"] = last_malware_scan
         fallback_path = os.path.join(scan_dir, "sandbox_metadata.json")
         with open(fallback_path + ".tmp", "w") as _f:
             json.dump(sandbox_result, _f, indent=2, default=str)
         os.replace(fallback_path + ".tmp", fallback_path)
-        _mark_status(scan_id, "sandbox_analysis_failed")
+        terminal_fail_status = "sandbox_scan_unavailable" if is_clamav_unavailable else "sandbox_analysis_failed"
+        _mark_status(scan_id, terminal_fail_status)
         # Continue the pipeline with reduced confidence — consistency and
         # risk_fusion still run, they handle sandbox_available=False gracefully.
         from tasks.consistency import consistency_task
@@ -328,11 +385,45 @@ def sandbox_analysis_task(self, scan_id: str, dispatch_next: bool = True):
                 consistency_task.delay(scan_id)
         except Exception:
             logger.exception("[%s] Failed to dispatch consistency_task after sandbox fallback", scan_id)
-        return {"scan_id": scan_id, "status": "sandbox_analysis_failed_gracefully"}
+        return {
+            "scan_id": scan_id,
+            "status": "sandbox_scan_unavailable" if is_clamav_unavailable else "sandbox_analysis_failed_gracefully",
+        }
 
     if _already_finalized(scan_id):
         return {"scan_id": scan_id, "status": "already_finalized"}
     source_json_path = sandbox_result.pop("_source_json_path", None)
+
+    malware_scan = sandbox_result.get("malware_scan")
+    if isinstance(malware_scan, dict) and malware_scan.get("is_clean") is False:
+        details = str(malware_scan.get("details") or "Malware detected in sandbox output")
+        _purge_unclean_artifacts(scan_dir, source_json_path, sandbox_result)
+        sanitized_meta = {
+            **{k: v for k, v in sandbox_result.items() if k not in {"dom", "dom_content", "screenshots"}},
+            "sandbox_available": False,
+            "malware_detected": True,
+            "malware_scan": malware_scan,
+            "error": details,
+            "screenshots": {},
+            "dom": {},
+        }
+        metadata_path = os.path.join(scan_dir, "sandbox_metadata.json")
+        tmp_path = metadata_path + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(sanitized_meta, f, indent=2, default=str)
+        os.replace(tmp_path, metadata_path)
+        try:
+            _save_telemetry_to_postgres(scan_id, sanitized_meta)
+        except Exception:
+            logger.exception("[%s] Failed to ingest malware-flagged telemetry to Postgres", scan_id)
+        _mark_status(scan_id, "sandbox_malware_detected")
+        from tasks.consistency import consistency_task
+        try:
+            if dispatch_next:
+                consistency_task.delay(scan_id)
+        except Exception:
+            logger.exception("[%s] Failed to dispatch consistency_task after malware detection", scan_id)
+        return {"scan_id": scan_id, "status": "sandbox_malware_detected", "details": details}
 
     metadata_path = os.path.join(scan_dir, "sandbox_metadata.json")
     tmp_path = metadata_path + ".tmp"
@@ -381,15 +472,7 @@ def sandbox_analysis_task(self, scan_id: str, dispatch_next: bool = True):
         ("homepage_screenshot_path", "sandbox.png"),
         ("fullpage_screenshot_path", "sandbox_fullpage.png"),
     ):
-        src = screenshots.get(key)
-        if src and not os.path.exists(src):
-            for cand in (
-                os.path.join(scan_dir, os.path.basename(src)),
-                os.path.join(settings.SHARED_DIR, os.path.basename(src)),
-            ):
-                if os.path.exists(cand):
-                    src = cand
-                    break
+        src = _resolve_artifact_path(screenshots.get(key), scan_id, scan_dir)
         if src and os.path.exists(src):
             dst = os.path.join(scan_dir, dst_name)
             if os.path.abspath(src) != os.path.abspath(dst):

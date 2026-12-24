@@ -28,6 +28,7 @@ import hashlib
 import imaplib
 import logging
 import os
+import ssl
 import time
 import email as email_lib
 from email.message import Message
@@ -131,7 +132,7 @@ class EmailPoller:
 
     def _connect(self) -> None:
         logger.info("[poller] Connecting to %s …", _IMAP_HOST)
-        self._imap = imaplib.IMAP4_SSL(_IMAP_HOST, 993)
+        self._imap = imaplib.IMAP4_SSL(_IMAP_HOST, 993, ssl_context=ssl.create_default_context())
 
         if _AUTH_MODE == "oauth2":
             if not _ACCESS_TOKEN:

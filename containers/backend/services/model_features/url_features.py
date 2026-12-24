@@ -25,6 +25,31 @@ FEATURE_NAMES_V1 = FEATURE_NAMES
 FEATURE_NAMES_V2 = FEATURE_NAMES_V1 + (
     "is_paas_subdomain", "subdomain_entropy", "brand_in_subdomain_mismatch",
 )
+FEATURE_NAMES_V3 = FEATURE_NAMES_V2 + (
+    "tld_abuse_risk",
+    "digit_ratio_host",
+    "digit_ratio_url",
+    "vowel_ratio_domain",
+    "directory_depth",
+    "path_longest_token_length",
+    "has_credential_keyword",
+    "consecutive_special_chars",
+    "non_standard_port",
+    "tld_in_subdomain",
+)
+FEATURE_NAMES_V4 = FEATURE_NAMES_V3 + (
+    "brand_hyphenated_domain",
+    "brand_confusable_domain",
+)
+
+HIGH_ABUSE_TLDS = frozenset({
+    "top", "xyz", "icu", "buzz", "fit", "gq", "cf", "ga", "ml", "tk",
+    "live", "shop", "work", "click", "rest", "country", "tokyo", "kim",
+    "online", "site", "bid", "loan", "club", "vip", "men", "stream",
+    "cc", "sbs", "cfd", "monster", "hair", "cam", "quest",
+})
+LOW_ABUSE_TLDS = frozenset({"gov", "edu", "mil", "int"})
+COMMON_TLDS = frozenset({"com", "org", "net", "edu", "gov", "co", "io", "info", "app", "dev"})
 
 SHORTENERS = frozenset({
     "bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd",
@@ -42,6 +67,61 @@ SENSITIVE_KEYWORDS = frozenset({
     "recover", "seed", "passcode", "secure", "confirm", "portal", "helpdesk"
 })
 
+CONFUSABLE_SUBS = (
+    ("rn", "m"),
+    ("vv", "w"),
+    ("cl", "d"),
+    ("0", "o"),
+    ("1", "l"),
+    ("3", "e"),
+    ("5", "s"),
+    ("@", "a"),
+    ("ii", "ll"),
+    ("ll", "u"),
+    ("q", "g"),
+)
+
+PROTECTED_BRANDS = frozenset({
+    "microsoft", "google", "amazon", "paypal", "apple", "docusign",
+    "netflix", "facebook", "instagram", "chase", "bankofamerica",
+    "wellsfargo", "coinbase", "binance", "metamask", "phantom",
+    "dropbox", "adobe", "salesforce", "crowdstrike", "okta",
+    "stripe", "steam", "discord", "roblox", "bet365",
+    "usps", "fedex", "dhl", "ups", "att", "verizon",
+    "icloud", "office", "sharepoint", "linkedin", "ebay", "walmart",
+    "kraken", "ledger", "trezor", "post",
+})
+
+_SORTED_PROTECTED_BRANDS = tuple(sorted(PROTECTED_BRANDS))
+_NON_POST_PROTECTED_BRANDS = PROTECTED_BRANDS - frozenset({"post"})
+_POST_CONTEXT_TOKENS = SENSITIVE_KEYWORDS | frozenset({
+    "bill", "bills", "pay", "track", "tracking", "parcel", "delivery",
+    "colis", "bank", "alert", "help", "care", "service", "services",
+    "center", "official", "claim", "refund", "id", "web", "app",
+})
+
+
+def _compile_confusable_replacer(
+    subs: tuple[tuple[str, str], ...],
+) -> tuple[re.Pattern[str], dict[str, str]]:
+    mapping = dict(subs)
+    ordered = sorted(mapping.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(src) for src in ordered))
+    return pattern, mapping
+
+
+_CONFUSABLE_FULL_RE, _CONFUSABLE_FULL_MAP = _compile_confusable_replacer(CONFUSABLE_SUBS)
+_CONFUSABLE_NO_LLU_RE, _CONFUSABLE_NO_LLU_MAP = _compile_confusable_replacer(
+    tuple(pair for pair in CONFUSABLE_SUBS if pair != ("ll", "u"))
+)
+
+
+def _apply_confusable_subs(text: str, *, include_llu: bool = True) -> str:
+    if include_llu:
+        return _CONFUSABLE_FULL_RE.sub(lambda match: _CONFUSABLE_FULL_MAP[match.group(0)], text)
+    return _CONFUSABLE_NO_LLU_RE.sub(lambda match: _CONFUSABLE_NO_LLU_MAP[match.group(0)], text)
+
+
 _extractor = tldextract.TLDExtract(suffix_list_urls=())
 
 
@@ -51,6 +131,143 @@ def calc_entropy(text: str) -> float:
     counts = collections.Counter(text)
     n = len(text)
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
+
+
+def _is_one_edit_insert_delete(candidate: str, target: str) -> bool:
+    """Return True if candidate and target differ by exactly 1 insertion/deletion."""
+    if abs(len(candidate) - len(target)) != 1:
+        return False
+    longer, shorter = (candidate, target) if len(candidate) > len(target) else (target, candidate)
+    i = 0
+    j = 0
+    diffs = 0
+    while i < len(longer) and j < len(shorter):
+        if longer[i] != shorter[j]:
+            diffs += 1
+            if diffs > 1:
+                return False
+            i += 1
+        else:
+            i += 1
+            j += 1
+    return True
+
+
+def _has_adjacent_dup_collapse_match(candidate: str, brand: str) -> bool:
+    """Return True if collapsing one repeated adjacent character in candidate yields brand."""
+    if len(candidate) != len(brand) + 1:
+        return False
+    for idx in range(len(candidate) - 1):
+        if candidate[idx] == candidate[idx + 1]:
+            if candidate[:idx] + candidate[idx + 1:] == brand:
+                return True
+    return False
+
+
+def check_confusable_homoglyph(host: str) -> dict:
+    """
+    Detect zero-day Latin/ASCII confusable homoglyphs (e.g. 'arnazon' for 'amazon',
+    'clocusign' for 'docusign', 'crovvdfense' for 'crowdstrike', 'paypa1' for 'paypal').
+    Returns dict with detected: bool, target_brand: str | None, source_token: str.
+    """
+    if not host:
+        return {"detected": False, "target_brand": None, "source_token": ""}
+
+    extracted = _extractor(host.lower())
+    domain_part = (getattr(extracted, "domain", "") or "").lower()
+    if not domain_part or domain_part in PROTECTED_BRANDS:
+        return {"detected": False, "target_brand": None, "source_token": domain_part}
+
+    # 1. Non-chaining single-pass confusable substitutions (full and excluding ll->u)
+    norm_full = _apply_confusable_subs(domain_part, include_llu=True)
+    norm_no_llu = _apply_confusable_subs(domain_part, include_llu=False)
+    candidates = []
+    for candidate in (norm_full, norm_no_llu):
+        if candidate != domain_part and candidate not in candidates:
+            candidates.append(candidate)
+
+    for normalized in candidates:
+        for brand in _SORTED_PROTECTED_BRANDS:
+            if normalized == brand:
+                return {
+                    "detected": True,
+                    "target_brand": brand,
+                    "source_token": domain_part,
+                    "normalized_token": normalized,
+                }
+        for brand in _SORTED_PROTECTED_BRANDS:
+            if len(brand) >= 5 and brand in normalized and brand not in domain_part:
+                return {
+                    "detected": True,
+                    "target_brand": brand,
+                    "source_token": domain_part,
+                    "normalized_token": normalized,
+                }
+
+    # 2. Hyphen/underscore-delimited token check (guards verbatim-brand compounds)
+    split_tokens = [tok for tok in re.split(r"[-_]", domain_part) if tok]
+    for raw_tok in split_tokens:
+        if raw_tok in PROTECTED_BRANDS:
+            continue
+        tok_candidates = []
+        for tok_norm in (
+            _apply_confusable_subs(raw_tok, include_llu=True),
+            _apply_confusable_subs(raw_tok, include_llu=False),
+        ):
+            if tok_norm != raw_tok and tok_norm not in tok_candidates:
+                tok_candidates.append(tok_norm)
+        for norm_tok in tok_candidates:
+            for brand in _SORTED_PROTECTED_BRANDS:
+                if norm_tok == brand:
+                    return {
+                        "detected": True,
+                        "target_brand": brand,
+                        "source_token": raw_tok,
+                        "normalized_token": norm_tok,
+                    }
+            for brand in _SORTED_PROTECTED_BRANDS:
+                if len(brand) >= 5 and brand in norm_tok and brand not in raw_tok:
+                    return {
+                        "detected": True,
+                        "target_brand": brand,
+                        "source_token": raw_tok,
+                        "normalized_token": norm_tok,
+                    }
+
+    # 3. 1-edit distance for typosquatting/substitutions (brands >= 5 chars only).
+    # Evaluated on domain_part and non-brand hyphen/underscore tokens; full
+    # insertion/deletion is gated to len(brand) >= 7 (or adjacent duplicate
+    # collapse) so common 5-6 char words (e.g. 'cloud' vs 'icloud') do not
+    # false-positive in compound domains.
+    edit_tokens = [domain_part]
+    for raw_tok in split_tokens:
+        if raw_tok not in PROTECTED_BRANDS and raw_tok not in edit_tokens:
+            edit_tokens.append(raw_tok)
+
+    for tok in edit_tokens:
+        for brand in _SORTED_PROTECTED_BRANDS:
+            if len(brand) < 5 or tok == brand:
+                continue
+            if len(tok) == len(brand):
+                if sum(1 for a, b in zip(tok, brand) if a != b) == 1:
+                    return {
+                        "detected": True,
+                        "target_brand": brand,
+                        "source_token": tok,
+                        "normalized_token": tok,
+                    }
+            elif abs(len(tok) - len(brand)) == 1 and "-" not in tok and "_" not in tok:
+                if _has_adjacent_dup_collapse_match(tok, brand) or (
+                    len(brand) >= 7 and _is_one_edit_insert_delete(tok, brand)
+                ):
+                    return {
+                        "detected": True,
+                        "target_brand": brand,
+                        "source_token": tok,
+                        "normalized_token": tok,
+                    }
+
+    return {"detected": False, "target_brand": None, "source_token": domain_part}
 
 
 def normalize_url(raw: str) -> str | None:
@@ -105,6 +322,45 @@ def observed_features(canonical_url: str, host: str) -> dict[str, int | float | 
     brand_kw = int(bool(sub_str and any(kw in tokens or kw in sub_str for kw in SENSITIVE_KEYWORDS)))
     is_paas = int(group in PAAS_DOMAINS or any(host.endswith("." + p) for p in PAAS_DOMAINS))
 
+    # V3 enhanced features
+    suffix = (getattr(extracted, "suffix", "") or "").lower()
+    if suffix in HIGH_ABUSE_TLDS or any(suffix.endswith("." + t) for t in HIGH_ABUSE_TLDS):
+        tld_risk = 1.0
+    elif suffix in LOW_ABUSE_TLDS or any(suffix.endswith("." + t) for t in LOW_ABUSE_TLDS):
+        tld_risk = 0.0
+    else:
+        tld_risk = 0.2
+
+    digit_ratio_host = round(sum(c.isdigit() for c in host) / max(len(host), 1), 4)
+    digit_ratio_url = round(sum(c.isdigit() for c in canonical_url) / max(len(canonical_url), 1), 4)
+
+    domain_only = (getattr(extracted, "domain", "") or "").lower()
+    letters = [c for c in domain_only if c.isalpha()]
+    vowel_ratio_domain = round(sum(c in "aeiou" for c in letters) / max(len(letters), 1), 4) if letters else 0.0
+
+    directory_depth = parsed.path.count("/")
+    path_tokens = re.split(r"[/._\-?=&]", parsed.path)
+    path_longest_token = max((len(t) for t in path_tokens if t), default=0)
+
+    full_path_query = (parsed.path + "?" + parsed.query).lower()
+    has_cred_kw = int(any(kw in full_path_query for kw in SENSITIVE_KEYWORDS))
+
+    consecutive_spec = int(bool(re.search(r"[-_.//]{2,}", canonical_url)))
+    has_port = parsed.port is not None and parsed.port not in (80, 443)
+    non_standard_port = int(bool(has_port))
+    tld_in_sub = int(bool(subdomains and any(s.lower() in COMMON_TLDS for s in subdomains)))
+
+    # V4 lexical & homoglyph features
+    brand_hyphenated_domain = 0
+    if "-" in domain_only:
+        domain_tokens = [tok for tok in domain_only.split("-") if tok]
+        if len(domain_tokens) >= 2:
+            if any(tok in _NON_POST_PROTECTED_BRANDS for tok in domain_tokens):
+                brand_hyphenated_domain = 1
+            elif "post" in domain_tokens and any(tok in _POST_CONTEXT_TOKENS for tok in domain_tokens):
+                brand_hyphenated_domain = 1
+    brand_confusable_domain = int(bool(check_confusable_homoglyph(host).get("detected")))
+
     return {
         "url_length": len(canonical_url),
         "host_length": len(host),
@@ -124,6 +380,18 @@ def observed_features(canonical_url: str, host: str) -> dict[str, int | float | 
         "is_paas_subdomain": is_paas,
         "subdomain_entropy": round(entropy, 4),
         "brand_in_subdomain_mismatch": brand_kw,
+        "tld_abuse_risk": tld_risk,
+        "digit_ratio_host": digit_ratio_host,
+        "digit_ratio_url": digit_ratio_url,
+        "vowel_ratio_domain": vowel_ratio_domain,
+        "directory_depth": directory_depth,
+        "path_longest_token_length": path_longest_token,
+        "has_credential_keyword": has_cred_kw,
+        "consecutive_special_chars": consecutive_spec,
+        "non_standard_port": non_standard_port,
+        "tld_in_subdomain": tld_in_sub,
+        "brand_hyphenated_domain": brand_hyphenated_domain,
+        "brand_confusable_domain": brand_confusable_domain,
     }
 
 
